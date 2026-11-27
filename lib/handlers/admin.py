@@ -5,13 +5,118 @@ All handlers require ADMIN_ID check.
 import telebot
 from telebot import types
 
-from lib import sheets, config
+from lib import sheets, config, ocr
 from lib.messages import ADMIN_PANEL, ERROR_GENERIC
-from lib.bot_helpers import admin_main_keyboard
+from lib.bot_helpers import (
+    admin_main_keyboard, admin_order_keyboard,
+    escape_md, sanitize_code, send_markdown_safe, send_media_safe,
+)
 
 
 def is_admin(user_id: int) -> bool:
     return user_id == config.ADMIN_ID
+
+
+def deliver_product_for_order(bot: telebot.TeleBot, message: types.Message, order_id: str):
+    """Create subscription and send delivery info + receipt for an approved order."""
+    try:
+        sheets.clear_user_state(message.chat.id)
+    except Exception:
+        pass
+
+    order = sheets.get_order(order_id)
+    if not order:
+        bot.send_message(message.chat.id, "❌ Order not found.")
+        return
+
+    delivery_info = message.text or ""
+    user_chat_id = int(order.get("chat_id") or order.get("user_id"))
+    product_type = order.get("product_type", "")
+    plan_name = order.get("plan_name", "")
+
+    # Create subscription with actual plan duration
+    plan_days = sheets.get_plan_days(product_type, plan_name, default=30)
+    sub = sheets.create_subscription(
+        user_id=int(order["user_id"]),
+        chat_id=user_chat_id,
+        product_type=product_type,
+        plan_name=plan_name,
+        days=plan_days,
+        key_or_link=delivery_info[:500],
+        order_id=order["order_id"],
+        username=order.get("username", ""),
+    )
+
+    from lib.messages import ORDER_VERIFIED_MANUAL
+    user_msg = ORDER_VERIFIED_MANUAL.format(
+        order_id=order["order_id"],
+        product=f"{escape_md(product_type)} — {escape_md(plan_name)}",
+        delivery_info=delivery_info,
+    )
+
+    try:
+        send_markdown_safe(bot, user_chat_id, user_msg)
+
+        # Send thermal receipt image
+        try:
+            import io as _io
+            from lib.receipt import generate_receipt
+            start_str = sub.get("created_at", "")[:10]
+            expiry_str = sub.get("expiry_date", "")[:10]
+            receipt_png = generate_receipt(
+                order_id=sub["id"],
+                product=product_type,
+                plan_name=plan_name,
+                start_date=start_str,
+                expiry_date=expiry_str,
+                amount=str(order.get("amount", "")),
+                username=order.get("username", ""),
+            )
+            bot.send_photo(
+                user_chat_id,
+                _io.BytesIO(receipt_png),
+                caption="🧾 *Your Official Receipt*\nKhant Digital Products • @KhantsManagerBot",
+                parse_mode="Markdown",
+            )
+        except Exception as _re:
+            print(f"Receipt generation error: {_re}")
+
+        bot.send_message(
+            message.chat.id,
+            f"✅ Delivery + receipt sent to user.\nSubscription: `{sub['id']}`",
+            parse_mode="Markdown",
+        )
+    except Exception as e:
+        bot.send_message(message.chat.id, f"⚠️ Failed to notify user: {e}")
+
+
+def decline_order_for_id(bot: telebot.TeleBot, message: types.Message, order_id: str):
+    """Decline an order and notify the customer."""
+    try:
+        sheets.clear_user_state(message.chat.id)
+    except Exception:
+        pass
+
+    reason = message.text or "Payment could not be verified."
+    order = sheets.get_order(order_id)
+    sheets.decline_order(order_id, admin_note=reason)
+
+    if order:
+        user_chat_id = int(order.get("chat_id") or order.get("user_id"))
+        from lib.messages import ORDER_DECLINED
+        try:
+            send_markdown_safe(
+                bot,
+                user_chat_id,
+                ORDER_DECLINED.format(
+                    order_id=order["order_id"],
+                    support=escape_md(config.SUPPORT_USERNAME),
+                ),
+            )
+        except Exception:
+            pass
+
+    bot.send_message(message.chat.id, f"✅ Order `{order_id}` declined.", parse_mode="Markdown")
 
 
 def register(bot: telebot.TeleBot):
@@ -20,6 +125,11 @@ def register(bot: telebot.TeleBot):
     def cmd_admin(message: types.Message):
         if not is_admin(message.from_user.id):
             return
+        bot.clear_step_handler_by_chat_id(message.chat.id)
+        try:
+            sheets.clear_user_state(message.chat.id)
+        except Exception:
+            pass
         bot.send_message(
             message.chat.id,
             ADMIN_PANEL,
@@ -33,6 +143,11 @@ def register(bot: telebot.TeleBot):
             bot.answer_callback_query(call.id, "Unauthorized.", show_alert=True)
             return
         bot.answer_callback_query(call.id)
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        try:
+            sheets.clear_user_state(call.message.chat.id)
+        except Exception:
+            pass
         bot.edit_message_text(
             ADMIN_PANEL,
             chat_id=call.message.chat.id,
@@ -41,10 +156,10 @@ def register(bot: telebot.TeleBot):
             reply_markup=admin_main_keyboard(),
         )
 
-    # ── Reports ──────────────────────────────────────────────────────────────
+    # ── Stats ─────────────────────────────────────────────────────────────────
 
-    @bot.callback_query_handler(func=lambda c: c.data == "admin_reports")
-    def cb_reports(call: types.CallbackQuery):
+    @bot.callback_query_handler(func=lambda c: c.data == "admin_stats")
+    def cb_stats(call: types.CallbackQuery):
         if not is_admin(call.from_user.id):
             return
         bot.answer_callback_query(call.id, "Loading stats...")
@@ -102,9 +217,9 @@ def register(bot: telebot.TeleBot):
             )
             return
 
-        # Show all pending orders
+        # Show newest pending orders first
         markup = types.InlineKeyboardMarkup(row_width=1)
-        for o in orders[:20]:
+        for o in list(reversed(orders))[:20]:
             markup.add(types.InlineKeyboardButton(
                 f"🧾 {o['order_id']} · @{o.get('username','?')} · {o['product_type']} · {o['amount']} MMK",
                 callback_data=f"admin_order_{o['order_id']}"
@@ -123,46 +238,62 @@ def register(bot: telebot.TeleBot):
     def cb_view_order(call: types.CallbackQuery):
         if not is_admin(call.from_user.id):
             return
-        order_id = call.data.replace("admin_order_", "")
-        bot.answer_callback_query(call.id)
+        order_id = call.data[len("admin_order_"):]
 
         order = sheets.get_order(order_id)
         if not order:
             bot.answer_callback_query(call.id, "Order not found.", show_alert=True)
             return
+        bot.answer_callback_query(call.id)
 
+        file_id = order.get("screenshot_file_id", "")
+
+        # Backfill OCR extraction when viewing an order that wasn't analyzed yet
+        ocr_data = None
+        if any(order.get(k) for k in ("ss_tx_time", "ss_tx_no", "ss_amount", "ss_method", "ss_text")):
+            ocr_data = order
+        elif file_id:
+            try:
+                res = ocr.analyze_payment_screenshot(bot, file_id)
+                if res.get("ok"):
+                    ocr_data = res
+                    sheets.update_order(
+                        order["order_id"],
+                        ss_tx_time=res.get("transaction_time", ""),
+                        ss_tx_no=res.get("transaction_no", ""),
+                        ss_amount=res.get("amount", ""),
+                        ss_method=res.get("payment_method", ""),
+                        ss_text=res.get("raw_text", "")[:1000],
+                    )
+            except Exception as e:
+                print(f"View-order OCR error: {e}")
+
+        email = str(order.get("customer_email", "")).strip()
+        email_line = f"\nEmail:     `{sanitize_code(email)}`" if email else ""
         text = f"""🧾 *Order Details*
 ━━━━━━━━━━━━━━━━━━━
-Order ID:  `{order['order_id']}`
-User:      @{order.get('username','N/A')} (`{order['user_id']}`)
-Product:   {order['product_type']}
-Plan:      {order['plan_name']}
+Order ID:  `{sanitize_code(order['order_id'])}`
+User:      @{escape_md(order.get('username') or 'N/A')} (`{order['user_id']}`)
+Product:   {escape_md(order['product_type'])}
+Plan:      {escape_md(order['plan_name'])}
 Amount:    {order['amount']} MMK
-Method:    {order.get('payment_method','N/A')}
-Status:    {order['status']}
-Created:   {order.get('created_at','')}"""
+Method:    {escape_md(order.get('payment_method') or 'Not specified')}{email_line}
+Status:    {escape_md(order['status'])}
+Created:   {escape_md(order.get('created_at', ''))}"""
 
-        from lib.bot_helpers import admin_order_keyboard
-        markup = admin_order_keyboard(order_id)
+        remaining = max(0, 1020 - len(text))
+        ocr_block = ocr.format_ocr_details(ocr_data, max_caption_remaining=remaining)
+        if ocr_block:
+            text += ocr_block
+
+        markup = admin_order_keyboard(order["order_id"])
         markup.add(types.InlineKeyboardButton("⬅️ Back", callback_data="admin_pending"))
 
         # Send screenshot if available
-        file_id = order.get("screenshot_file_id", "")
         if file_id:
-            bot.send_photo(
-                call.message.chat.id,
-                file_id,
-                caption=text,
-                parse_mode="Markdown",
-                reply_markup=markup,
-            )
+            send_media_safe(bot, call.message.chat.id, file_id, text, reply_markup=markup)
         else:
-            bot.send_message(
-                call.message.chat.id,
-                text,
-                parse_mode="Markdown",
-                reply_markup=markup,
-            )
+            send_markdown_safe(bot, call.message.chat.id, text, reply_markup=markup)
 
     # ── Approve / Decline ─────────────────────────────────────────────────────
 
@@ -170,136 +301,62 @@ Created:   {order.get('created_at','')}"""
     def cb_approve(call: types.CallbackQuery):
         if not is_admin(call.from_user.id):
             return
-        order_id = call.data.replace("admin_approve_", "")
-        bot.answer_callback_query(call.id)
+        order_id = call.data[len("admin_approve_"):]
 
         order = sheets.approve_order(order_id)
         if not order:
             bot.answer_callback_query(call.id, "Order not found.", show_alert=True)
             return
+        bot.answer_callback_query(call.id)
 
         # Immediately notify customer: order approved, credentials coming soon
         try:
             user_chat_id_now = int(order.get("chat_id") or order.get("user_id"))
             from lib.messages import ORDER_APPROVED_NOTIFICATION
-            bot.send_message(
+            send_markdown_safe(
+                bot,
                 user_chat_id_now,
-                ORDER_APPROVED_NOTIFICATION.format(order_id=order_id),
-                parse_mode="Markdown",
+                ORDER_APPROVED_NOTIFICATION.format(order_id=order["order_id"]),
             )
-        except Exception as _e:
+        except Exception:
             pass  # don't block admin flow
+
+        # Persist delivery state in Sheets so it survives serverless cold starts
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        sheets.set_user_state(
+            call.message.chat.id,
+            "admin_deliver",
+            {"order_id": order["order_id"]},
+        )
 
         # Ask admin for delivery details (key/link/credentials)
         bot.send_message(
             call.message.chat.id,
-            f"✅ Order `{order_id}` approved. Customer notified.\n\n"
+            f"✅ Order `{order['order_id']}` approved. Customer notified.\n\n"
             f"📤 Send the delivery info to forward to the user:\n"
             f"_(VPN key, Zoom credentials, Canva invite link, etc.)_",
             parse_mode="Markdown",
         )
-        bot.register_next_step_handler_by_chat_id(
-            call.message.chat.id,
-            lambda m: _deliver_product(bot, m, order)
-        )
-
-    def _deliver_product(bot: telebot.TeleBot, message: types.Message, order: dict):
-        delivery_info = message.text or ""
-        user_chat_id = int(order.get("chat_id") or order.get("user_id"))
-        product_type = order.get("product_type", "")
-
-        # Create subscription
-        plan_days = 30  # Default; ideally looked up from plan
-        sub = sheets.create_subscription(
-            user_id=int(order["user_id"]),
-            chat_id=user_chat_id,
-            product_type=product_type,
-            plan_name=order.get("plan_name", ""),
-            days=plan_days,
-            key_or_link=delivery_info[:500],
-            order_id=order["order_id"],
-        )
-
-        from lib.messages import ORDER_VERIFIED_MANUAL
-        user_msg = ORDER_VERIFIED_MANUAL.format(
-            order_id=order["order_id"],
-            product=f"{product_type} — {order.get('plan_name','')}",
-            delivery_info=delivery_info,
-        )
-
-        try:
-            bot.send_message(user_chat_id, user_msg, parse_mode="Markdown")
-
-            # Send thermal receipt image
-            try:
-                import io as _io
-                from lib.receipt import generate_receipt
-                start_str = sub.get("created_at", "")[:10]
-                expiry_str = sub.get("expiry_date", "")[:10]
-                receipt_png = generate_receipt(
-                    order_id=sub["id"],
-                    product=product_type,
-                    plan_name=order.get("plan_name", ""),
-                    start_date=start_str,
-                    expiry_date=expiry_str,
-                    amount=str(order.get("amount", "")),
-                    username=order.get("username", ""),
-                )
-                bot.send_photo(
-                    user_chat_id,
-                    _io.BytesIO(receipt_png),
-                    caption="🧾 *Your Official Receipt*\nKhant Digital Products • @KhantsManagerBot",
-                    parse_mode="Markdown",
-                )
-            except Exception as _re:
-                print(f"Receipt generation error: {_re}")
-
-            bot.send_message(
-                message.chat.id,
-                f"✅ Delivery + receipt sent to user.\nSubscription: `{sub['id']}`",
-                parse_mode="Markdown",
-            )
-        except Exception as e:
-            bot.send_message(message.chat.id, f"⚠️ Failed to notify user: {e}")
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("admin_decline_"))
     def cb_decline(call: types.CallbackQuery):
         if not is_admin(call.from_user.id):
             return
-        order_id = call.data.replace("admin_decline_", "")
+        order_id = call.data[len("admin_decline_"):]
         bot.answer_callback_query(call.id)
+
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        sheets.set_user_state(
+            call.message.chat.id,
+            "admin_decline",
+            {"order_id": order_id},
+        )
 
         bot.send_message(
             call.message.chat.id,
             f"❌ Declining order `{order_id}`.\nSend a reason (optional):",
             parse_mode="Markdown",
         )
-        bot.register_next_step_handler_by_chat_id(
-            call.message.chat.id,
-            lambda m: _do_decline(bot, m, order_id)
-        )
-
-    def _do_decline(bot: telebot.TeleBot, message: types.Message, order_id: str):
-        reason = message.text or "Payment could not be verified."
-        order = sheets.get_order(order_id)
-        sheets.decline_order(order_id, admin_note=reason)
-
-        if order:
-            user_chat_id = int(order.get("chat_id") or order.get("user_id"))
-            from lib.messages import ORDER_DECLINED
-            try:
-                bot.send_message(
-                    user_chat_id,
-                    ORDER_DECLINED.format(
-                        order_id=order_id,
-                        support=config.SUPPORT_USERNAME,
-                    ),
-                    parse_mode="Markdown",
-                )
-            except Exception:
-                pass
-
-        bot.send_message(message.chat.id, f"✅ Order `{order_id}` declined.", parse_mode="Markdown")
 
     # ── Users ─────────────────────────────────────────────────────────────────
 
@@ -378,6 +435,10 @@ Orders:     {len(orders)}"""
         if not is_admin(call.from_user.id):
             return
         bot.answer_callback_query(call.id)
+        try:
+            sheets.clear_user_state(call.message.chat.id)
+        except Exception:
+            pass
         bot.send_message(
             call.message.chat.id,
             "📢 *Broadcast*\n\nSend the message to broadcast to all users:",
@@ -434,6 +495,10 @@ Orders:     {len(orders)}"""
         if not is_admin(call.from_user.id):
             return
         bot.answer_callback_query(call.id)
+        try:
+            sheets.clear_user_state(call.message.chat.id)
+        except Exception:
+            pass
         bot.send_message(
             call.message.chat.id,
             "🎟️ *New Coupon*\n\n"
@@ -540,4 +605,3 @@ Orders:     {len(orders)}"""
             parse_mode="Markdown",
             reply_markup=markup,
         )
-

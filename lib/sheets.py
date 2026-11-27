@@ -9,6 +9,7 @@ All operations use gspread with a cached service account client.
 import base64
 import json
 import os
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 import requests
 import gspread
+from gspread.utils import rowcol_to_a1
 from google.oauth2.service_account import Credentials
 import google.auth._helpers as _ga_helpers
 
@@ -36,7 +38,7 @@ def _sync_clock():
     try:
         r = requests.head(
             "https://api.telegram.org",
-            timeout=5,
+            timeout=2,
         )
         server_date = r.headers.get("Date", "")
         if server_date:
@@ -71,7 +73,8 @@ SHEET_SCHEMAS = {
         "order_id", "user_id", "chat_id", "username", "product_type",
         "plan_name", "amount", "status", "payment_method",
         "screenshot_file_id", "created_at", "expires_at",
-        "admin_note", "verified_at", "subscription_id", "customer_email"
+        "admin_note", "verified_at", "subscription_id", "customer_email",
+        "ss_tx_time", "ss_tx_no", "ss_amount", "ss_method", "ss_text"
     ],
     "subscriptions": [
         "id", "user_id", "chat_id", "username", "product_type", "plan_name",
@@ -109,6 +112,9 @@ SHEET_SCHEMAS = {
     ],
     "system_config": [
         "key", "value", "updated_at"
+    ],
+    "user_states": [
+        "chat_id", "state", "data", "updated_at"
     ],
     # Tracks subscriptions that need admin manual renewal every 42 days
     "manual_renewals": [
@@ -163,9 +169,29 @@ def get_sheet(name: str) -> gspread.Worksheet:
 
 # ─── Low-Level Helpers ────────────────────────────────────────────────────────
 
+_order_id_lock = threading.Lock()
+
+
+def _normalize_order_id(val: Any) -> str:
+    """Preserve 4-digit zero-padded order IDs even if Sheets/gspread parsed them as ints."""
+    s = str(val).strip() if val is not None else ""
+    if s.isascii() and s.isdigit():
+        return s.zfill(4)
+    return s
+
+
 def _sheet_to_dicts(ws: gspread.Worksheet) -> List[Dict[str, Any]]:
     """Return all rows as list of dicts."""
     records = ws.get_all_records(default_blank="")
+    return records
+
+
+def _orders_to_dicts() -> List[Dict[str, Any]]:
+    """Return all order rows while preserving zero-padded numeric order IDs."""
+    ws = get_sheet("orders")
+    records = ws.get_all_records(default_blank="", numericise_ignore=[1])
+    for r in records:
+        r["order_id"] = _normalize_order_id(r.get("order_id", ""))
     return records
 
 
@@ -173,6 +199,14 @@ def _find_row(ws: gspread.Worksheet, col_name: str, value: Any, headers: List[st
     """Return 1-based row index (including header row) or None."""
     col_idx = headers.index(col_name) + 1  # 1-based
     col_values = ws.col_values(col_idx)
+    if col_name == "order_id":
+        target = _normalize_order_id(value)
+        for i, v in enumerate(col_values):
+            if i == 0:  # skip header
+                continue
+            if _normalize_order_id(v) == target:
+                return i + 1
+        return None
     str_val = str(value)
     for i, v in enumerate(col_values):
         if i == 0:  # skip header
@@ -180,6 +214,20 @@ def _find_row(ws: gspread.Worksheet, col_name: str, value: Any, headers: List[st
         if str(v) == str_val:
             return i + 1  # 1-based row number
     return None
+
+
+def _update_row_fields(ws: gspread.Worksheet, row_idx: int, headers: List[str], fields: Dict[str, Any]):
+    """Batch-update specific columns in a single row using RAW input."""
+    updates = []
+    for key, value in fields.items():
+        if key in headers:
+            col = headers.index(key) + 1
+            updates.append({
+                "range": rowcol_to_a1(row_idx, col),
+                "values": [[value]],
+            })
+    if updates:
+        ws.batch_update(updates, raw=True)
 
 
 def _now() -> str:
@@ -275,58 +323,118 @@ def get_active_payment_methods() -> List[Dict]:
     return [m for m in methods if str(m.get("is_active", "")).upper() == "TRUE"]
 
 
+def get_plan_days(product_type: str, plan_name: str, default: int = 30) -> int:
+    """Look up duration in days for a product plan by name, falling back to default."""
+    pt = (product_type or "").upper()
+    sheet_name = {"ZOOM": "zoom_plans", "CANVA": "canva_plans", "VPN": "vpn_plans"}.get(pt)
+    if not sheet_name or not plan_name:
+        return default
+    try:
+        target = str(plan_name).strip().lower()
+        for r in _sheet_to_dicts(get_sheet(sheet_name)):
+            if str(r.get("name", "")).strip().lower() == target:
+                days_val = int(float(r.get("days", default) or default))
+                return days_val if days_val > 0 else default
+    except Exception:
+        pass
+    return default
+
+
 # ─── Orders ───────────────────────────────────────────────────────────────────
+
+def _next_order_id(ws: gspread.Worksheet, headers: List[str]) -> str:
+    """Generate the next sequential 4-digit zero-padded order ID (0001, 0002, ...)."""
+    col_idx = headers.index("order_id") + 1
+    col_values = ws.col_values(col_idx)
+    max_sheet_num = max(
+        (int(str(v).strip()) for v in col_values[1:]
+         if str(v).strip().isascii() and str(v).strip().isdigit()),
+        default=0,
+    )
+    cfg_raw = str(get_config("last_order_number", "0")).strip()
+    cfg_num = int(cfg_raw) if (cfg_raw.isascii() and cfg_raw.isdigit()) else 0
+    next_num = max(max_sheet_num, cfg_num) + 1
+    return f"{next_num:04d}"
+
 
 def create_order(user_id: int, chat_id: int, username: str,
                  product_type: str, plan_name: str, amount: int,
                  payment_method: str = "", customer_email: str = "") -> Dict:
     ws = get_sheet("orders")
     headers = SHEET_SCHEMAS["orders"]
-    order_id = "ORD-" + _gen_id()
-    now = _now()
+    with _order_id_lock:
+        order_id = _next_order_id(ws, headers)
+        now = _now()
 
-    # Expiry based on product
-    from lib.config import VPN_ORDER_EXPIRY_HOURS, MANUAL_ORDER_EXPIRY_HOURS
-    if product_type.upper() == "VPN":
-        hours = VPN_ORDER_EXPIRY_HOURS
-    else:
-        hours = MANUAL_ORDER_EXPIRY_HOURS
-    expires_at = (datetime.utcnow() + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+        # Expiry based on product
+        from lib.config import VPN_ORDER_EXPIRY_HOURS, MANUAL_ORDER_EXPIRY_HOURS
+        if product_type.upper() == "VPN":
+            hours = VPN_ORDER_EXPIRY_HOURS
+        else:
+            hours = MANUAL_ORDER_EXPIRY_HOURS
+        expires_at = (datetime.utcnow() + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
 
-    row = {h: "" for h in headers}
-    row.update({
-        "order_id": order_id,
-        "user_id": user_id,
-        "chat_id": chat_id,
-        "username": username or "",
-        "product_type": product_type,
-        "plan_name": plan_name,
-        "amount": amount,
-        "status": "pending",
-        "payment_method": payment_method,
-        "customer_email": customer_email or "",
-        "created_at": now,
-        "expires_at": expires_at,
-    })
-    ws.append_row([row[h] for h in headers])
-    return row
+        row = {h: "" for h in headers}
+        row.update({
+            "order_id": order_id,
+            "user_id": user_id,
+            "chat_id": chat_id,
+            "username": username or "",
+            "product_type": product_type,
+            "plan_name": plan_name,
+            "amount": amount,
+            "status": "pending",
+            "payment_method": payment_method,
+            "customer_email": customer_email or "",
+            "created_at": now,
+            "expires_at": expires_at,
+        })
+        ws.append_row([row[h] for h in headers], value_input_option="RAW")
+        set_config("last_order_number", str(int(order_id)))
+        return row
 
 
 def get_order(order_id: str) -> Optional[Dict]:
-    records = _sheet_to_dicts(get_sheet("orders"))
-    for r in records:
-        if r.get("order_id") == order_id:
+    target = _normalize_order_id(order_id)
+    for r in _orders_to_dicts():
+        if _normalize_order_id(r.get("order_id")) == target:
             return r
     return None
 
 
 def get_pending_orders() -> List[Dict]:
-    records = _sheet_to_dicts(get_sheet("orders"))
-    return [r for r in records if r.get("status") == "pending" and r.get("screenshot_file_id")]
+    records = _orders_to_dicts()
+    return [
+        r for r in records
+        if str(r.get("status", "")).lower() in ("awaiting_review", "pending")
+        and r.get("screenshot_file_id")
+    ]
+
+
+def get_latest_pending_order(user_id: int) -> Optional[Dict]:
+    """Return the user's most recent unsubmitted, unexpired pending order."""
+    records = _orders_to_dicts()
+    now = datetime.utcnow()
+    for r in reversed(records):
+        if str(r.get("user_id")) != str(user_id):
+            continue
+        if str(r.get("status", "")).lower() != "pending":
+            continue
+        if r.get("screenshot_file_id"):
+            continue
+        exp_str = str(r.get("expires_at", "")).strip()
+        if exp_str:
+            try:
+                if now > datetime.strptime(exp_str[:19], "%Y-%m-%d %H:%M:%S"):
+                    continue
+            except Exception:
+                pass
+        return r
+    return None
 
 
 def get_user_orders(user_id: int) -> List[Dict]:
-    records = _sheet_to_dicts(get_sheet("orders"))
+    records = _orders_to_dicts()
     return [r for r in records if str(r.get("user_id")) == str(user_id)]
 
 
@@ -336,15 +444,29 @@ def update_order(order_id: str, **kwargs):
     row_idx = _find_row(ws, "order_id", order_id, headers)
     if not row_idx:
         return
-    for key, value in kwargs.items():
-        if key in headers:
-            col = headers.index(key) + 1
-            ws.update_cell(row_idx, col, value)
+    _update_row_fields(ws, row_idx, headers, kwargs)
 
 
-def attach_screenshot(order_id: str, file_id: str, payment_method: str):
-    update_order(order_id, screenshot_file_id=file_id,
-                 payment_method=payment_method, status="awaiting_review")
+def attach_screenshot(
+    order_id: str,
+    file_id: str,
+    payment_method: str,
+    ocr_data: Optional[Dict[str, Any]] = None,
+):
+    fields: Dict[str, Any] = {
+        "screenshot_file_id": file_id,
+        "payment_method": payment_method,
+        "status": "awaiting_review",
+    }
+    if ocr_data:
+        fields.update({
+            "ss_tx_time": str(ocr_data.get("transaction_time", "") or ""),
+            "ss_tx_no": str(ocr_data.get("transaction_no", "") or ""),
+            "ss_amount": str(ocr_data.get("amount", "") or ""),
+            "ss_method": str(ocr_data.get("payment_method", "") or ""),
+            "ss_text": str(ocr_data.get("raw_text", "") or "")[:1000],
+        })
+    update_order(order_id, **fields)
 
 
 def approve_order(order_id: str, admin_note: str = "") -> Optional[Dict]:
@@ -360,9 +482,7 @@ def decline_order(order_id: str, admin_note: str = ""):
 
 def expire_old_orders():
     """Mark unsubmitted orders as expired."""
-    ws = get_sheet("orders")
-    headers = SHEET_SCHEMAS["orders"]
-    records = _sheet_to_dicts(ws)
+    records = _orders_to_dicts()
     now = datetime.utcnow()
     for r in records:
         if r.get("status") != "pending":
@@ -583,21 +703,27 @@ def check_rate_limit(user_id: int, limit_seconds: int = 3) -> bool:
 
 def get_stats() -> Dict:
     users = get_all_users()
-    orders = _sheet_to_dicts(get_sheet("orders"))
+    orders = _orders_to_dicts()
     subs = get_all_active_subscriptions()
 
     total_users = len(users)
     total_orders = len(orders)
-    approved = [o for o in orders if o.get("status") == "approved"]
-    pending = [o for o in orders if o.get("status") in ("pending", "awaiting_review")]
+    approved = [
+        o for o in orders
+        if str(o.get("status", "")).lower() in ("approved", "completed", "verified")
+    ]
+    pending = [
+        o for o in orders
+        if str(o.get("status", "")).lower() in ("pending", "awaiting_review")
+    ]
     active_subs = len(subs)
 
-    revenue = sum(int(o.get("amount", 0) or 0) for o in approved)
+    revenue = sum(int(float(o.get("amount", 0) or 0)) for o in approved)
 
     # Today's orders
     today = datetime.utcnow().strftime("%Y-%m-%d")
     today_orders = [o for o in approved if str(o.get("verified_at", "")).startswith(today)]
-    today_revenue = sum(int(o.get("amount", 0) or 0) for o in today_orders)
+    today_revenue = sum(int(float(o.get("amount", 0) or 0)) for o in today_orders)
 
     return {
         "total_users": total_users,
@@ -624,17 +750,65 @@ def get_config(key: str, default: str = "") -> str:
 def set_config(key: str, value: str):
     ws = get_sheet("system_config")
     headers = SHEET_SCHEMAS["system_config"]
-    records = _sheet_to_dicts(ws)
+    row_idx = _find_row(ws, "key", key, headers)
+    if row_idx:
+        _update_row_fields(ws, row_idx, headers, {"value": value, "updated_at": _now()})
+        return
+    ws.append_row([key, value, _now()], value_input_option="RAW")
+
+
+# ─── Persisted Chat State (Serverless-Safe) ───────────────────────────────────
+
+def get_user_state(chat_id: int) -> Optional[Dict[str, Any]]:
+    """Return persisted state row for chat_id, or None if no row exists."""
+    ws = get_sheet("user_states")
+    records = ws.get_all_records(default_blank="", numericise_ignore=["all"])
+    target = str(chat_id)
     for r in records:
-        if r.get("key") == key:
-            row_idx = _find_row(ws, "key", key, headers)
-            if row_idx:
-                val_col = headers.index("value") + 1
-                upd_col = headers.index("updated_at") + 1
-                ws.update_cell(row_idx, val_col, value)
-                ws.update_cell(row_idx, upd_col, _now())
-            return
-    ws.append_row([key, value, _now()])
+        if str(r.get("chat_id", "")).strip() == target:
+            raw_data = r.get("data", "")
+            try:
+                parsed = json.loads(raw_data) if raw_data else {}
+            except Exception:
+                parsed = {}
+            if not isinstance(parsed, dict):
+                parsed = {}
+            return {
+                "state": str(r.get("state", "")).strip(),
+                "data": parsed,
+                "updated_at": str(r.get("updated_at", "")),
+            }
+    return None
+
+
+def set_user_state(chat_id: int, state: str, data: Optional[Dict[str, Any]] = None):
+    """Create or update the persisted state for chat_id in Google Sheets."""
+    ws = get_sheet("user_states")
+    headers = SHEET_SCHEMAS["user_states"]
+    payload = json.dumps(data or {})
+    now = _now()
+    row_idx = _find_row(ws, "chat_id", str(chat_id), headers)
+    if row_idx:
+        _update_row_fields(ws, row_idx, headers, {
+            "state": state,
+            "data": payload,
+            "updated_at": now,
+        })
+    else:
+        ws.append_row([str(chat_id), state, payload, now], value_input_option="RAW")
+
+
+def clear_user_state(chat_id: int):
+    """Reset persisted state for chat_id to idle (no-op if no row exists)."""
+    ws = get_sheet("user_states")
+    headers = SHEET_SCHEMAS["user_states"]
+    row_idx = _find_row(ws, "chat_id", str(chat_id), headers)
+    if row_idx:
+        _update_row_fields(ws, row_idx, headers, {
+            "state": "idle",
+            "data": "{}",
+            "updated_at": _now(),
+        })
 
 
 # ─── Manual Order Creation (Admin) ────────────────────────────────────────────
@@ -651,6 +825,7 @@ def create_manual_subscription(user_id: int, chat_id: int, username: str,
         plan_name=plan_name,
         days=days,
         key_or_link=key_or_link,
+        username=username,
     )
 
     # Create a completed order record for audit trail

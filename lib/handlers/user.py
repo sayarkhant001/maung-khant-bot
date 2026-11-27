@@ -17,7 +17,9 @@ def register(bot: telebot.TeleBot):
     @bot.message_handler(commands=["start"])
     def cmd_start(message: types.Message):
         user = message.from_user
+        bot.clear_step_handler_by_chat_id(message.chat.id)
         try:
+            sheets.clear_user_state(message.chat.id)
             sheets.upsert_user(
                 user_id=user.id,
                 username=user.username or "",
@@ -48,6 +50,11 @@ def register(bot: telebot.TeleBot):
             parse_mode="Markdown",
             reply_markup=main_menu_keyboard(),
         )
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        try:
+            sheets.clear_user_state(call.message.chat.id)
+        except Exception:
+            pass
 
     @bot.callback_query_handler(func=lambda c: c.data == "menu_my_subs")
     def cb_my_subs(call: types.CallbackQuery):

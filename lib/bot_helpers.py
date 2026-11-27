@@ -1,8 +1,69 @@
 """
 Keyboard builders and helper utilities for the bot.
 """
+import traceback
 from telebot import types
-from typing import List, Dict
+from typing import Any, List, Dict
+
+
+# ─── Markdown / Safe Messaging Helpers ────────────────────────────────────────
+
+def escape_md(text: Any) -> str:
+    """Escape Telegram legacy Markdown v1 special characters in dynamic text."""
+    s = str(text) if text is not None else ""
+    for ch in ("_", "*", "`", "["):
+        s = s.replace(ch, f"\\{ch}")
+    return s
+
+
+def sanitize_code(text: Any) -> str:
+    """Sanitize text placed inside backtick code spans (where backslashes render literally)."""
+    s = str(text) if text is not None else ""
+    return s.replace("`", "'")
+
+
+def send_markdown_safe(bot, chat_id: int, text: str, **kwargs):
+    """Send a Markdown message, falling back to plain text if entity parsing fails."""
+    try:
+        return bot.send_message(chat_id, text, parse_mode="Markdown", **kwargs)
+    except Exception as e:
+        print(f"Markdown send_message failed ({e}), retrying as plain text")
+        return bot.send_message(chat_id, text, **kwargs)
+
+
+def send_media_safe(
+    bot,
+    chat_id: int,
+    file_id: str,
+    caption: str,
+    is_document: bool = False,
+    reply_markup=None,
+):
+    """
+    Send a photo or document with caption and automatic fallbacks:
+    1. Primary media method with Markdown
+    2. Primary media method as plain text
+    3. Alternate media method (photo <-> document) with Markdown, then plain text
+    4. Text message fallback so admin notifications are never dropped
+    """
+    safe_caption = (caption or "")[:1024]
+    primary = bot.send_document if is_document else bot.send_photo
+    alternate = bot.send_photo if is_document else bot.send_document
+
+    attempts = [
+        (primary, {"parse_mode": "Markdown"}),
+        (primary, {}),
+        (alternate, {"parse_mode": "Markdown"}),
+        (alternate, {}),
+    ]
+    for fn, extra in attempts:
+        try:
+            return fn(chat_id, file_id, caption=safe_caption, reply_markup=reply_markup, **extra)
+        except Exception as e:
+            print(f"Media send attempt failed ({fn.__name__}, {extra}): {e}")
+
+    traceback.print_exc()
+    return bot.send_message(chat_id, caption, reply_markup=reply_markup)
 
 
 # ─── Main Menus ───────────────────────────────────────────────────────────────
@@ -212,16 +273,17 @@ def format_payment_methods(methods: List[Dict]) -> str:
     lines = []
     for m in methods:
         icon = m.get("icon", "💳")
-        acc = m.get('account_info', '')
-        name = m.get('account_name', '')
-        note = m.get('note', '')
-        
-        block = f"{icon} *{m.get('name', 'Bank')}*\n"
+        acc = sanitize_code(m.get("account_info", ""))
+        name = escape_md(m.get("account_name", ""))
+        note = escape_md(m.get("note", ""))
+        method_title = escape_md(m.get("name", "Bank"))
+
+        block = f"{icon} *{method_title}*\n"
         if name:
             block += f"👤 {name}\n"
         block += f"🔢 `{acc}`\n"
         if note:
             block += f"📝 _{note}_\n"
-            
+
         lines.append(block.strip())
     return "\n\n".join(lines)

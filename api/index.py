@@ -24,7 +24,8 @@ def webhook():
         from api.webhook import get_bot
         update_dict = request.get_json(force=True, silent=True) or {}
         update = telebot.types.Update.de_json(update_dict)
-        get_bot().process_new_updates([update])
+        if update:
+            get_bot().process_new_updates([update])
         return jsonify({"ok": True})
     except Exception as e:
         err = traceback.format_exc()
@@ -47,13 +48,14 @@ def cron():
 
 @app.route("/api/debug", methods=["GET"])
 def debug():
-    result = {}
+    result = {"version": "2026-11-27-seq-ocr"}
 
     # 1. Check raw env vars
     result["env_BOT_TOKEN"]    = "SET" if os.getenv("BOT_TOKEN") else "MISSING"
     result["env_ADMIN_ID"]     = "SET" if os.getenv("ADMIN_ID") else "MISSING"
     result["env_SPREADSHEET"]  = "SET" if os.getenv("GOOGLE_SPREADSHEET_ID") else "MISSING"
     result["env_SA_JSON"]      = "SET" if os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON_BASE64") else "MISSING"
+    result["env_GEMINI_KEY"]   = "SET" if (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")) else "NOT_SET"
 
     # 2. Load config
     try:
@@ -87,8 +89,11 @@ def debug():
     # 5. Test Google Sheets
     try:
         from lib import sheets
-        ws = sheets.get_sheet("users")
+        sheets.get_sheet("users")
+        sheets.get_sheet("user_states")
         result["sheets"] = "OK"
+        result["last_order_number"] = sheets.get_config("last_order_number", "0")
+        result["pending_review_orders"] = len(sheets.get_pending_orders())
     except Exception as e:
         result["sheets_error"] = str(e)
 

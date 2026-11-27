@@ -30,6 +30,10 @@ def register(bot: telebot.TeleBot):
         if not is_admin(call.from_user.id):
             return
         bot.answer_callback_query(call.id)
+        try:
+            sheets.clear_user_state(call.message.chat.id)
+        except Exception:
+            pass
         _state[call.message.chat.id] = {}
         bot.send_message(
             call.message.chat.id,
@@ -47,6 +51,10 @@ def register(bot: telebot.TeleBot):
     def cmd_manual_order(message: types.Message):
         if not is_admin(message.from_user.id):
             return
+        try:
+            sheets.clear_user_state(message.chat.id)
+        except Exception:
+            pass
         _state[message.chat.id] = {}
         bot.send_message(
             message.chat.id,

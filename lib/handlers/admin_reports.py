@@ -101,7 +101,7 @@ def register(bot: telebot.TeleBot):
 
         period_orders = []
         for o in orders:
-            if str(o.get("status","")).lower() not in ("approved", "manual", "verified"):
+            if str(o.get("status","")).lower() not in ("approved", "completed", "manual", "verified"):
                 continue
             try:
                 created = datetime.strptime(str(o.get("created_at",""))[:19], "%Y-%m-%d %H:%M:%S")

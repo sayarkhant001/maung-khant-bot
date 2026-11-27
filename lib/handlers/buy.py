@@ -1,12 +1,14 @@
 """
 Buy flow: Zoom Pro & Canva Pro only (VPN removed — will be added later).
 Category → Plan → [Email if required] → Checkout → Payment method → Screenshot → Admin notified.
+Uses persisted state in Google Sheets so multi-step flows survive Vercel serverless cold starts.
 """
 import re
+import traceback
 import telebot
 from telebot import types
 
-from lib import sheets, config
+from lib import sheets, config, ocr
 from lib.messages import (
     BUY_MENU, ZOOM_CATEGORY_TEXT, CANVA_CATEGORY_TEXT,
     PAYMENT_INSTRUCTIONS, ORDER_PENDING_MANUAL, ORDER_NOTIFICATION,
@@ -15,14 +17,32 @@ from lib.messages import (
 from lib.bot_helpers import (
     buy_menu_keyboard, zoom_plans_keyboard, canva_plans_keyboard,
     payment_methods_keyboard, back_to_buy, format_payment_methods,
-    admin_order_keyboard
+    admin_order_keyboard, escape_md, sanitize_code,
+    send_markdown_safe, send_media_safe,
 )
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 
 
 def _is_valid_email(text: str) -> bool:
     return bool(_EMAIL_RE.match(text.strip()))
+
+
+def _is_image_document(document) -> bool:
+    if not document:
+        return False
+    mime = (getattr(document, "mime_type", "") or "").lower()
+    fname = (getattr(document, "file_name", "") or "").lower()
+    return mime.startswith("image/") or fname.endswith(_IMAGE_EXTS)
+
+
+def _clear_chat_state(bot: telebot.TeleBot, chat_id: int):
+    bot.clear_step_handler_by_chat_id(chat_id)
+    try:
+        sheets.clear_user_state(chat_id)
+    except Exception:
+        pass
 
 
 def register(bot: telebot.TeleBot):
@@ -39,16 +59,17 @@ def register(bot: telebot.TeleBot):
             parse_mode="Markdown",
             reply_markup=buy_menu_keyboard(),
         )
+        _clear_chat_state(bot, call.message.chat.id)
 
     # ── Zoom ─────────────────────────────────────────────────────────────────
 
     @bot.callback_query_handler(func=lambda c: c.data == "cat_zoom")
     def cb_cat_zoom(call: types.CallbackQuery):
-        bot.answer_callback_query(call.id)
         plans = sheets.get_active_zoom_plans()
         if not plans:
             bot.answer_callback_query(call.id, "No Zoom plans available right now.", show_alert=True)
             return
+        bot.answer_callback_query(call.id)
         renew_eligible = sheets.is_renewal_eligible(call.from_user.id, "ZOOM")
         bot.edit_message_text(
             ZOOM_CATEGORY_TEXT,
@@ -60,18 +81,18 @@ def register(bot: telebot.TeleBot):
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("plan_zoom_"))
     def cb_plan_zoom(call: types.CallbackQuery):
-        plan_id = call.data.replace("plan_zoom_", "")
+        plan_id = call.data[len("plan_zoom_"):]
         _handle_plan_selection(bot, call, "zoom_plans", "ZOOM", plan_id)
 
     # ── Canva ─────────────────────────────────────────────────────────────────
 
     @bot.callback_query_handler(func=lambda c: c.data == "cat_canva")
     def cb_cat_canva(call: types.CallbackQuery):
-        bot.answer_callback_query(call.id)
         plans = sheets.get_active_canva_plans()
         if not plans:
             bot.answer_callback_query(call.id, "No Canva plans available right now.", show_alert=True)
             return
+        bot.answer_callback_query(call.id)
         renew_eligible = sheets.is_renewal_eligible(call.from_user.id, "CANVA")
         bot.edit_message_text(
             CANVA_CATEGORY_TEXT,
@@ -83,7 +104,7 @@ def register(bot: telebot.TeleBot):
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("plan_canva_"))
     def cb_plan_canva(call: types.CallbackQuery):
-        plan_id = call.data.replace("plan_canva_", "")
+        plan_id = call.data[len("plan_canva_"):]
         _handle_plan_selection(bot, call, "canva_plans", "CANVA", plan_id)
 
     # ── Payment method selection ──────────────────────────────────────────────
@@ -91,33 +112,147 @@ def register(bot: telebot.TeleBot):
     @bot.callback_query_handler(func=lambda c: c.data.startswith("pay_method_"))
     def cb_pay_method(call: types.CallbackQuery):
         # Format: pay_method_{order_id}_{method_name}
-        raw = call.data.replace("pay_method_", "")
+        raw = call.data[len("pay_method_"):]
         if "_" not in raw:
             bot.answer_callback_query(call.id, "Invalid selection.", show_alert=True)
             return
-        idx = raw.index("_", 4)  # skip past "ORD-"
-        order_id = raw[:idx]
-        method_name = raw[idx + 1:]
+        order_id, method_name = raw.split("_", 1)
 
-        sheets.update_order(order_id, payment_method=method_name)
+        order = sheets.get_order(order_id)
+        if not order:
+            bot.answer_callback_query(call.id, "Order not found. Please start again.", show_alert=True)
+            return
+        if str(order.get("status", "")).lower() not in ("pending", ""):
+            bot.answer_callback_query(call.id, "This order is already submitted or closed.", show_alert=True)
+            return
+
+        sheets.update_order(order["order_id"], payment_method=method_name)
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        sheets.set_user_state(
+            call.message.chat.id,
+            "awaiting_screenshot",
+            {"order_id": order["order_id"], "payment_method": method_name},
+        )
         bot.answer_callback_query(call.id)
 
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("❌ Cancel", callback_data="menu_home"))
 
-        bot.edit_message_text(
-            f"✅ Method selected: *{method_name}*\n\n"
+        prompt_text = (
+            f"✅ Method selected: *{escape_md(method_name)}*\n\n"
             f"📸 Now send your *payment screenshot* as the next message.\n\n"
-            f"Order ID: `{order_id}`",
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
-            reply_markup=markup,
+            f"Order ID: `{sanitize_code(order['order_id'])}`"
         )
-        bot.register_next_step_handler_by_chat_id(
-            call.message.chat.id,
-            lambda msg: _receive_screenshot(bot, msg, order_id)
-        )
+        try:
+            bot.edit_message_text(
+                prompt_text,
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                parse_mode="Markdown",
+                reply_markup=markup,
+            )
+        except Exception as e:
+            if "message is not modified" not in str(e).lower():
+                bot.edit_message_text(
+                    prompt_text,
+                    chat_id=call.message.chat.id,
+                    message_id=call.message.message_id,
+                    reply_markup=markup,
+                )
+
+    # ── Persisted Media & Text Handlers (Serverless-Safe) ─────────────────────
+
+    @bot.message_handler(content_types=["photo", "document"])
+    def on_media_message(message: types.Message):
+        is_doc = False
+        if message.photo:
+            file_id = message.photo[-1].file_id
+        elif _is_image_document(message.document):
+            is_doc = True
+            file_id = message.document.file_id
+        else:
+            st = sheets.get_user_state(message.chat.id)
+            if st and st["state"] == "awaiting_screenshot":
+                bot.send_message(
+                    message.chat.id,
+                    "❌ Please send a *photo* (image screenshot) of your payment receipt.",
+                    parse_mode="Markdown",
+                )
+            return
+
+        st = sheets.get_user_state(message.chat.id)
+        if st and st["state"] in ("admin_deliver", "admin_decline"):
+            if message.from_user.id == config.ADMIN_ID:
+                bot.send_message(message.chat.id, "❌ Please send a text message for this order action.")
+            return
+
+        if st and st["state"] == "awaiting_email":
+            bot.send_message(
+                message.chat.id,
+                "❌ Please type and send your *email address* first.",
+                parse_mode="Markdown",
+            )
+            return
+
+        if st and st["state"] == "awaiting_coupon":
+            bot.send_message(
+                message.chat.id,
+                "❌ Please type and send your *coupon code* as text.",
+                parse_mode="Markdown",
+            )
+            return
+
+        order_id = ""
+        st_method = ""
+        if st and st["state"] == "awaiting_screenshot":
+            order_id = str(st["data"].get("order_id", "")).strip()
+            st_method = str(st["data"].get("payment_method", "")).strip()
+        elif st is None or st["state"] in ("", "idle"):
+            # Fallback if user_states wasn't populated (e.g. older order)
+            pending = sheets.get_latest_pending_order(message.from_user.id)
+            if pending:
+                order_id = str(pending.get("order_id", "")).strip()
+                st_method = str(pending.get("payment_method", "")).strip()
+
+        if not order_id:
+            send_markdown_safe(
+                bot,
+                message.chat.id,
+                "❌ No active order waiting for payment.\n"
+                "Please tap *Buy Plans* to start an order, or tap a payment method on your order message.",
+                reply_markup=back_to_buy(),
+            )
+            return
+
+        _receive_screenshot(bot, message, order_id, file_id, st_method, is_document=is_doc)
+
+    @bot.message_handler(content_types=["text"], func=lambda m: bool(m.text) and not m.text.startswith("/"))
+    def on_text_message(message: types.Message):
+        st = sheets.get_user_state(message.chat.id)
+        if not st or st["state"] in ("", "idle"):
+            return
+
+        state = st["state"]
+        if state == "awaiting_email":
+            _collect_email(bot, message, st["data"])
+        elif state == "awaiting_screenshot":
+            markup = types.InlineKeyboardMarkup()
+            markup.add(types.InlineKeyboardButton("❌ Cancel", callback_data="menu_home"))
+            bot.send_message(
+                message.chat.id,
+                "❌ Please send a *photo* (screenshot) of your payment receipt.",
+                parse_mode="Markdown",
+                reply_markup=markup,
+            )
+        elif state == "awaiting_coupon":
+            from lib.handlers.gift import process_coupon_message
+            process_coupon_message(bot, message)
+        elif state == "admin_deliver" and message.from_user.id == config.ADMIN_ID:
+            from lib.handlers.admin import deliver_product_for_order
+            deliver_product_for_order(bot, message, st["data"].get("order_id", ""))
+        elif state == "admin_decline" and message.from_user.id == config.ADMIN_ID:
+            from lib.handlers.admin import decline_order_for_id
+            decline_order_for_id(bot, message, st["data"].get("order_id", ""))
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -127,60 +262,74 @@ def _handle_plan_selection(bot, call, sheet_name, product_type, plan_id):
     Route plan selection: if plan requires_email → ask for email first,
     otherwise go straight to checkout.
     """
-    bot.answer_callback_query(call.id)
     plan = sheets.get_plan(sheet_name, plan_id)
     if not plan:
         bot.answer_callback_query(call.id, "Plan not found.", show_alert=True)
         return
+    bot.answer_callback_query(call.id)
 
     requires_email = str(plan.get("requires_email", "")).upper() == "TRUE"
 
     if requires_email:
-        # Ask customer for their email before checkout
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        sheets.set_user_state(
+            call.message.chat.id,
+            "awaiting_email",
+            {
+                "sheet_name": sheet_name,
+                "product_type": product_type,
+                "plan_id": plan_id,
+                "attempt": 1,
+            },
+        )
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("❌ Cancel", callback_data="menu_buy"))
-        msg = bot.send_message(
+        send_markdown_safe(
+            bot,
             call.message.chat.id,
-            EMAIL_REQUEST.format(plan_name=plan["name"]),
-            parse_mode="Markdown",
+            EMAIL_REQUEST.format(plan_name=escape_md(plan["name"])),
             reply_markup=markup,
-        )
-        bot.register_next_step_handler_by_chat_id(
-            call.message.chat.id,
-            lambda m: _collect_email(bot, m, sheet_name, product_type, plan_id, attempt=1),
         )
     else:
         _show_checkout(bot, call.message.chat.id, sheet_name, product_type, plan_id,
                        user=call.from_user, customer_email="")
 
 
-def _collect_email(bot, message, sheet_name, product_type, plan_id, attempt=1):
+def _collect_email(bot, message, state_data: dict):
     """Validate the email the customer typed, then proceed to checkout."""
     text = (message.text or "").strip()
+    attempt = int(state_data.get("attempt", 1) or 1)
 
     if not _is_valid_email(text):
         if attempt >= 3:
+            _clear_chat_state(bot, message.chat.id)
             bot.send_message(
                 message.chat.id,
                 "❌ Too many invalid attempts. Please restart with /start.",
             )
             return
-        bot.send_message(message.chat.id, EMAIL_INVALID, parse_mode="Markdown")
-        bot.register_next_step_handler_by_chat_id(
-            message.chat.id,
-            lambda m: _collect_email(bot, m, sheet_name, product_type, plan_id, attempt + 1),
-        )
+        updated = dict(state_data)
+        updated["attempt"] = attempt + 1
+        sheets.set_user_state(message.chat.id, "awaiting_email", updated)
+        send_markdown_safe(bot, message.chat.id, EMAIL_INVALID)
         return
 
-    customer_email = text
-    _show_checkout(bot, message.chat.id, sheet_name, product_type, plan_id,
-                   user=message.from_user, customer_email=customer_email)
+    _show_checkout(
+        bot,
+        message.chat.id,
+        state_data["sheet_name"],
+        state_data["product_type"],
+        state_data["plan_id"],
+        user=message.from_user,
+        customer_email=text,
+    )
 
 
 def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, customer_email=""):
     """Create order and display payment instructions."""
     plan = sheets.get_plan(sheet_name, plan_id)
     if not plan:
+        _clear_chat_state(bot, chat_id)
         bot.send_message(chat_id, "❌ Plan not found. Please try again.")
         return
 
@@ -196,10 +345,10 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
     rp = str(plan.get("renew_price", "")).strip()
     if renew_eligible and rp and rp not in ("", "0", "0.0"):
         chosen_price = int(float(rp))
-        price_label  = f"{rp} MMK (Renewal Price)"
+        price_label = f"{rp} MMK (Renewal Price)"
     else:
         chosen_price = int(float(plan["price"]))
-        price_label  = f"{plan['price']} MMK"
+        price_label = f"{plan['price']} MMK"
 
     order = sheets.create_order(
         user_id=user.id,
@@ -215,74 +364,125 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
     methods_text = format_payment_methods(methods) if methods else "_No payment methods configured yet._"
 
     # Build optional email line for payment summary
-    email_line = f"📧  Email     `{customer_email}`\n" if customer_email else ""
+    email_line = f"📧  Email     `{sanitize_code(customer_email)}`\n" if customer_email else ""
 
     text = PAYMENT_INSTRUCTIONS.format(
-        plan_name=plan["name"],
-        amount=price_label,
+        plan_name=escape_md(plan["name"]),
+        amount=escape_md(price_label),
         email_line=email_line,
         payment_methods=methods_text,
     )
-    text += f"\n\nOrder ID: `{order['order_id']}`"
+    text += f"\n\nOrder ID: `{sanitize_code(order['order_id'])}`"
 
-    bot.send_message(
+    bot.clear_step_handler_by_chat_id(chat_id)
+    sheets.set_user_state(
+        chat_id,
+        "awaiting_screenshot",
+        {"order_id": order["order_id"], "payment_method": ""},
+    )
+
+    send_markdown_safe(
+        bot,
         chat_id,
         text,
-        parse_mode="Markdown",
         reply_markup=payment_methods_keyboard(methods, order["order_id"]) if methods else back_to_buy(),
     )
 
 
-def _receive_screenshot(bot, message, order_id):
-    if not message.photo:
-        bot.send_message(
-            message.chat.id,
-            "❌ Please send a *photo* (screenshot) of your payment receipt.",
-            parse_mode="Markdown",
-        )
-        bot.register_next_step_handler_by_chat_id(
-            message.chat.id,
-            lambda msg: _receive_screenshot(bot, msg, order_id)
-        )
-        return
-
-    file_id = message.photo[-1].file_id
+def _receive_screenshot(bot, message, order_id: str, file_id: str, st_method: str = "", is_document: bool = False):
     order = sheets.get_order(order_id)
     if not order:
-        bot.send_message(message.chat.id, "❌ Order not found. Please start again.")
+        _clear_chat_state(bot, message.chat.id)
+        bot.send_message(message.chat.id, "❌ Order not found. Please start again.", reply_markup=back_to_buy())
         return
 
-    sheets.attach_screenshot(order_id, file_id, order.get("payment_method", ""))
+    order_status = str(order.get("status", "")).lower()
+    if order_status not in ("pending", ""):
+        _clear_chat_state(bot, message.chat.id)
+        send_markdown_safe(
+            bot,
+            message.chat.id,
+            f"ℹ️ Order `{sanitize_code(order['order_id'])}` is already *{escape_md(order_status)}*.",
+            reply_markup=back_to_buy(),
+        )
+        return
 
-    bot.send_message(
+    # Analyze screenshot text/fields without blocking or failing the submission
+    ocr_data = None
+    try:
+        ocr_data = ocr.analyze_payment_screenshot(bot, file_id)
+    except Exception as e:
+        print(f"OCR error for order {order['order_id']}: {e}")
+
+    payment_method = str(order.get("payment_method", "")).strip() or st_method
+    if not payment_method and ocr_data and ocr_data.get("payment_method"):
+        detected = str(ocr_data.get("payment_method")).strip()
+        if detected and detected.lower() != "unknown":
+            payment_method = detected
+
+    sheets.attach_screenshot(order["order_id"], file_id, payment_method, ocr_data=ocr_data)
+    _clear_chat_state(bot, message.chat.id)
+
+    send_markdown_safe(
+        bot,
         message.chat.id,
-        ORDER_PENDING_MANUAL.format(order_id=order_id),
-        parse_mode="Markdown",
+        ORDER_PENDING_MANUAL.format(order_id=sanitize_code(order["order_id"])),
         reply_markup=types.InlineKeyboardMarkup().add(
             types.InlineKeyboardButton("🏠 Main Menu", callback_data="menu_home")
         ),
     )
 
-    # Notify admin — include email if present
+    _notify_admin_order(
+        bot=bot,
+        order=order,
+        file_id=file_id,
+        payment_method=payment_method,
+        from_user=message.from_user,
+        ocr_data=ocr_data,
+        is_document=is_document,
+    )
+
+
+def _notify_admin_order(
+    bot,
+    order: dict,
+    file_id: str,
+    payment_method: str,
+    from_user,
+    ocr_data=None,
+    is_document: bool = False,
+):
+    """Notify admin with the payment screenshot, extracted SS details, and approve/decline buttons."""
     try:
-        customer_email = order.get("customer_email", "")
-        email_line = f"\nEmail    `{customer_email}`" if customer_email else ""
+        customer_email = str(order.get("customer_email", "")).strip()
+        email_line = f"\nEmail    `{sanitize_code(customer_email)}`" if customer_email else ""
+        username = getattr(from_user, "username", None) or order.get("username") or "N/A"
+        user_id = getattr(from_user, "id", None) or order.get("user_id", "")
+
         caption = ORDER_NOTIFICATION.format(
-            order_id=order["order_id"],
-            username=message.from_user.username or "N/A",
-            user_id=message.from_user.id,
-            product=order["product_type"],
-            plan_name=order["plan_name"],
-            amount=order["amount"],
-            method=order.get("payment_method", "Unknown"),
+            order_id=sanitize_code(order["order_id"]),
+            username=escape_md(username),
+            user_id=user_id,
+            product=escape_md(order.get("product_type", "")),
+            plan_name=escape_md(order.get("plan_name", "")),
+            amount=order.get("amount", 0),
+            method=escape_md(payment_method or "Not selected"),
             email_line=email_line,
         )
-        bot.send_photo(
+
+        remaining = max(0, 1020 - len(caption))
+        ocr_block = ocr.format_ocr_details(ocr_data, max_caption_remaining=remaining)
+        if ocr_block:
+            caption += ocr_block
+
+        send_media_safe(
+            bot,
             config.ADMIN_ID,
             file_id,
-            caption=caption,
-            parse_mode="Markdown",
+            caption,
+            is_document=is_document,
             reply_markup=admin_order_keyboard(order["order_id"]),
         )
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"Admin notification error for order {order.get('order_id')}: {e}")
+        traceback.print_exc()
