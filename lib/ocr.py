@@ -1,25 +1,22 @@
 """
-Payment screenshot OCR & transaction field extractor.
+Pure-Python payment screenshot OCR & transaction field extractor.
 
-Supports:
-1. Google Gemini Vision API (GEMINI_API_KEY / GOOGLE_API_KEY env var,
-   or service account OAuth if Gemini API is enabled on the GCP project)
-2. Google Cloud Vision API TEXT_DETECTION (service account OAuth or
-   GOOGLE_VISION_API_KEY) + Myanmar/English receipt text parser
+Uses `tesserocr` (bundled Tesseract 5 + Leptonica wheel, zero external Google APIs)
+with bundled/cached `eng` + `mya` fast traineddata to read both English and
+Burmese Myanmar payment receipts (KBZPay, WavePay, AYA Pay, CB Pay, UAB Pay).
 
 Never raises unhandled exceptions so admin order notifications are never blocked.
 """
 from __future__ import annotations
 
-import base64
-import json
+import io
 import os
 import re
 from typing import Any, Dict, List, Optional
 
 import requests
-from google.auth.transport.requests import Request
-from google.oauth2.service_account import Credentials
+from PIL import Image, ImageEnhance
+import tesserocr
 
 from lib.bot_helpers import escape_md, sanitize_code
 
@@ -33,28 +30,49 @@ _BURMESE_MONTHS = {
     "မေ": "May",
     "ဇွန်": "Jun",
     "ဇူလိုင်": "Jul",
+    "ဇူလိုင": "Jul",
     "ဩဂုတ်": "Aug",
     "သြဂုတ်": "Aug",
     "စက်တင်ဘာ": "Sep",
     "အောက်တိုဘာ": "Oct",
+    "အောက်တိဘာ": "Oct",
     "နိုဝင်ဘာ": "Nov",
+    "နိဝင်ဘာ": "Nov",
     "ဒီဇင်ဘာ": "Dec",
 }
 
-_GEMINI_PROMPT = (
-    "You are reading a customer's mobile payment receipt screenshot (likely Myanmar mobile banking "
-    "such as KBZPay, WavePay, AYA Pay, CB Pay, UAB Pay, or bank transfer, in English or Burmese).\n"
-    "Convert any Burmese numerals (၀-၉) to ASCII digits (0-9) and Burmese dates to clear English "
-    "date/time format.\n"
-    "Return ONLY valid JSON with these exact string keys:\n"
-    "{\n"
-    '  "payment_method": "Detected payment app/bank name (e.g. KBZPay, WavePay, AYA Pay, CB Pay, or Unknown)",\n'
-    '  "transaction_time": "Exact date and time when this transaction was made (e.g. 24 Nov 2026, 9:52 PM or 17/11/2026 12:56:06, or empty string if missing)",\n'
-    '  "transaction_no": "Transaction No / ID / Ref No (digits only/alphanumeric, or empty string if missing)",\n'
-    '  "amount": "Transfer amount with currency (e.g. 26,000.00 MMK, or empty string if missing)",\n'
-    '  "raw_text": "All visible key text lines from the screenshot separated by newlines (including recipient, status, note; max 450 chars)"\n'
-    "}"
-)
+_BUNDLED_TESSDATA = os.path.join(os.path.dirname(__file__), "tessdata")
+_CACHE_TESSDATA = "/tmp/_kdp_tessdata"
+_TESSDATA_URLS = {
+    "eng": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata",
+    "mya": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/mya.traineddata",
+}
+
+
+def _ensure_tessdata(langs: tuple[str, ...] = ("eng", "mya")) -> str:
+    """Return path to tessdata dir, downloading fast traineddata to /tmp if not bundled."""
+    if all(os.path.exists(os.path.join(_BUNDLED_TESSDATA, f"{l}.traineddata")) for l in langs):
+        return _BUNDLED_TESSDATA
+
+    os.makedirs(_CACHE_TESSDATA, exist_ok=True)
+    for l in langs:
+        dst = os.path.join(_CACHE_TESSDATA, f"{l}.traineddata")
+        bundled = os.path.join(_BUNDLED_TESSDATA, f"{l}.traineddata")
+        if os.path.exists(bundled):
+            continue
+        if not os.path.exists(dst) or os.path.getsize(dst) < 10_000:
+            r = requests.get(_TESSDATA_URLS[l], timeout=15)
+            r.raise_for_status()
+            with open(dst, "wb") as f:
+                f.write(r.content)
+    return _CACHE_TESSDATA
+
+
+def health_check() -> str:
+    """Quick readiness check for /api/debug."""
+    td = _ensure_tessdata(("eng", "mya"))
+    with tesserocr.PyTessBaseAPI(path=td, lang="eng") as api:
+        return f"OK (tesserocr {tesserocr.tesseract_version().splitlines()[0]})"
 
 
 def normalize_burmese_text(text: str) -> str:
@@ -64,288 +82,234 @@ def normalize_burmese_text(text: str) -> str:
     out = text.translate(_BURMESE_DIGITS)
     for mm, en in _BURMESE_MONTHS.items():
         out = out.replace(mm, en)
-    out = out.replace("နံနက်", "AM").replace("မနက်", "AM")
-    out = out.replace("ညနေ", "PM").replace("နေ့လယ်", "PM").replace("ည", "PM")
+    out = out.replace("နံနက်", "AM").replace("နံနက", "AM").replace("မနက်", "AM")
+    out = out.replace("ညနေ", "PM").replace("နေ့လယ်", "PM")
+    out = re.sub(r"(?<!\S)ည(?!\S)", "PM", out)
+    # Fix OCR colon in thousands separator like "24:000.00" -> "24,000.00"
+    out = re.sub(r"\b(\d{1,3}):(\d{3}(?:\.\d{2})?)\b", r"\1,\2", out)
     return out
 
 
-def _detect_mime_type(image_bytes: bytes, file_path: str = "") -> str:
-    lp = (file_path or "").lower()
-    if image_bytes.startswith(b"\x89PNG") or lp.endswith(".png"):
-        return "image/png"
-    if image_bytes.startswith(b"RIFF") and b"WEBP" in image_bytes[:16]:
-        return "image/webp"
-    return "image/jpeg"
-
-
-def _get_gcp_token(scope: str) -> Optional[str]:
-    """Get an OAuth bearer token from GOOGLE_SERVICE_ACCOUNT_JSON_BASE64 if configured."""
-    b64 = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON_BASE64", "")
-    if not b64:
-        return None
-    try:
-        # Ensure clock skew patch from lib.sheets is loaded if available
-        import lib.sheets  # noqa: F401
-    except Exception:
-        pass
-    try:
-        info = json.loads(base64.b64decode(b64).decode("utf-8"))
-        creds = Credentials.from_service_account_info(info, scopes=[scope])
-        creds.refresh(Request())
-        return creds.token
-    except Exception as e:
-        print(f"[ocr] Service account token error ({scope}): {e}")
-        return None
-
-
-def _parse_json_object(raw: str) -> Optional[Dict[str, Any]]:
-    text = (raw or "").strip()
-    if not text:
-        return None
-    # Strip optional markdown code fences
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
-    try:
-        obj = json.loads(text)
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        m = re.search(r"\{.*\}", text, flags=re.DOTALL)
-        if m:
-            try:
-                obj = json.loads(m.group(0))
-                return obj if isinstance(obj, dict) else None
-            except Exception:
-                return None
-    return None
-
-
-def _call_gemini(image_bytes: bytes, mime_type: str) -> Dict[str, Any]:
-    """Extract structured receipt fields via Gemini Vision REST API."""
-    api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
-    headers = {"Content-Type": "application/json"}
-    params = {}
-    if api_key:
-        params["key"] = api_key
-    else:
-        token = _get_gcp_token("https://www.googleapis.com/auth/generative-language")
-        if not token:
-            return {"ok": False, "error": "Gemini API key not configured"}
-        headers["Authorization"] = f"Bearer {token}"
-
-    payload = {
-        "contents": [{
-            "parts": [
-                {"text": _GEMINI_PROMPT},
-                {
-                    "inline_data": {
-                        "mime_type": mime_type,
-                        "data": base64.b64encode(image_bytes).decode("ascii"),
-                    }
-                },
-            ]
-        }],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-        },
-    }
-
-    last_err = ""
-    for model in ("gemini-2.5-flash", "gemini-2.0-flash"):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        try:
-            resp = requests.post(url, headers=headers, params=params, json=payload, timeout=7)
-            if resp.status_code == 404:
-                last_err = f"{model}: 404"
-                continue
-            if resp.status_code != 200:
-                last_err = f"Gemini HTTP {resp.status_code}: {resp.text[:200]}"
-                break
-            data = resp.json()
-            candidates = data.get("candidates") or []
-            if not candidates:
-                last_err = "Gemini returned no candidates"
-                break
-            parts = candidates[0].get("content", {}).get("parts", [])
-            txt = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
-            parsed = _parse_json_object(txt)
-            if not parsed:
-                last_err = "Gemini response was not valid JSON"
-                break
-            return {
-                "ok": True,
-                "provider": "gemini",
-                "payment_method": str(parsed.get("payment_method", "") or "").strip(),
-                "transaction_time": str(parsed.get("transaction_time", "") or "").strip(),
-                "transaction_no": str(parsed.get("transaction_no", "") or "").strip(),
-                "amount": str(parsed.get("amount", "") or "").strip(),
-                "raw_text": str(parsed.get("raw_text", "") or "").strip(),
-                "error": "",
-            }
-        except Exception as e:
-            last_err = f"Gemini exception: {e}"
-            break
-
-    return {"ok": False, "provider": "none", "error": last_err or "Gemini unavailable"}
-
-
-def parse_receipt_text(raw_text: str) -> Dict[str, str]:
-    """
-    Parse OCR text from Myanmar/English payment screenshots (KBZPay, WavePay, AYA Pay, etc.)
-    into payment_method, amount, transaction_no, transaction_time, and normalized raw_text.
-    """
-    norm = normalize_burmese_text(raw_text or "")
-    lines = [ln.strip() for ln in norm.splitlines() if ln.strip()]
-    joined = "\n".join(lines)
-    low = joined.lower()
-
-    # 1. Payment method
-    method = ""
+def _detect_payment_method(norm_text: str, known_methods: Optional[List[Dict[str, Any]]] = None) -> str:
+    low = norm_text.lower()
     if any(k in low for k in ("kbzpay", "kbz pay", "kbz bank", "kpay")):
-        method = "KBZPay"
-    elif any(k in low for k in ("wavepay", "wave pay", "receipt by wave", "wave money", "wave")):
-        method = "WavePay"
-    elif any(k in low for k in ("aya pay", "ayapay", "aya bank")):
-        method = "AYA Pay"
-    elif any(k in low for k in ("cb pay", "cbpay", "cb bank")):
-        method = "CB Pay"
-    elif any(k in low for k in ("uab pay", "uabpay", "uab bank")):
-        method = "UAB Pay"
+        return "KBZPay"
+    if any(k in low for k in ("wavepay", "wave pay", "receipt by wave", "wave money")):
+        return "WavePay"
+    if any(k in low for k in ("aya pay", "ayapay", "aya bank")):
+        return "AYA Pay"
+    if any(k in low for k in ("cb pay", "cbpay", "cb bank")):
+        return "CB Pay"
+    if any(k in low for k in ("uab pay", "uabpay", "uab bank")):
+        return "UAB Pay"
 
-    # 2. Transaction No
-    tx_no = ""
-    tx_patterns = [
-        r"(?:transaction\s*(?:no|number|id)|tran\s*no|ref(?:erence)?\s*(?:no|id)?|လုပ်ဆောင်ချက်အိုင်ဒီ)\s*[:\-]?\s*([A-Za-z0-9]{6,32})",
-        r"\b(\d{10,24})\b",
-    ]
-    for pat in tx_patterns:
-        m = re.search(pat, joined, flags=re.IGNORECASE)
-        if m:
-            tx_no = m.group(1).strip()
-            break
+    # Match against shop's own payment_methods sheet (account number / holder name)
+    digits_only = re.sub(r"\D", "", norm_text)
+    if known_methods:
+        for m in known_methods:
+            m_name = str(m.get("name", "")).strip()
+            acc = re.sub(r"\D", "", str(m.get("account_info", "")))
+            holder = str(m.get("account_name", "")).strip().lower()
+            if acc and len(acc) >= 4 and (acc[-4:] in digits_only or acc in digits_only):
+                return m_name
+            if holder and len(holder) >= 4 and holder in low:
+                return m_name
 
-    # 3. Transaction Time
-    tx_time = ""
+    # Burmese WavePay E-Receipt structural labels (even when faint WAVE footer isn't read)
+    if "လုပ်ဆောင်ချက်အိုင်ဒီ" in norm_text and ("ဝန်ဆောင်ခ" in norm_text or "အောင်မြင်ပါသည်" in norm_text):
+        return "WavePay"
+
+    return ""
+
+
+def _extract_tx_no(norm_text: str, ascii_text: str = "") -> str:
+    """Extract transaction number, preferring clean ASCII OCR digits when valid."""
+    def _find_in(src: str) -> str:
+        tx_patterns = [
+            # Labelled transaction ID on the same line, must contain at least one digit
+            r"(?:transaction\s*(?:no|number|id)|tran\s*no|ref(?:erence)?\s*(?:no|id)?|လုပ်ဆောင်ချက်အိုင်ဒီ)[ \t]*[:\-]?[ \t]*([A-Za-z0-9]*\d[A-Za-z0-9]{5,31})",
+            # Standalone 8-24 digit transaction ID
+            r"\b(\d{8,24})\b",
+        ]
+        for pat in tx_patterns:
+            for m in re.finditer(pat, src, flags=re.IGNORECASE):
+                cand = m.group(1).strip()
+                # Skip Myanmar phone numbers starting with 09 or shop account phone numbers
+                if cand.startswith(("09", "9941197735", "9981059064")) and len(cand) <= 11:
+                    continue
+                return cand
+        return ""
+
+    if ascii_text:
+        hit = _find_in(ascii_text)
+        if hit:
+            return hit
+    return _find_in(norm_text)
+
+
+def _extract_tx_time(norm_text: str) -> str:
+    lines = [ln.strip() for ln in norm_text.splitlines() if ln.strip()]
+    joined = "\n".join(lines)
+
     time_patterns = [
-        r"(?:transaction\s*time|date\s*(?:&|and)?\s*time|နေ့ရက်နှင့်အချိန်)\s*[:\-]?\s*([^\n]{6,45})",
+        # Numeric DD/MM/YYYY HH:MM:SS or YYYY-MM-DD HH:MM:SS
         r"\b(\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)\b",
-        r"\b(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}\s*[•\-·,]?\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AP]M)?)\b",
-        r"\b(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?)\b",
+        r"\b(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)\b",
+        # Burmese/English month format e.g. "24 Nov 2026 . 9:52 PM" or "16 Oct 2026 စ 8:47"
+        r"\b([0-3]?\d\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}[^\d\n]{1,6}\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)\b",
+        # Labelled fallback
+        r"(?:transaction\s*time|date\s*(?:&|and)?\s*time|နေ့ရက်နှင့်အချိန်)\s*[:\-]?\s*([^\n]{6,45})",
     ]
-    for pat in time_patterns:
+    for idx_pat, pat in enumerate(time_patterns):
         m = re.search(pat, joined, flags=re.IGNORECASE)
-        if m:
-            tx_time = re.sub(r"\s+", " ", m.group(1)).strip()
-            break
+        if not m:
+            continue
+        raw = m.group(1)
+        # Clean stray OCR punctuation/single stray Burmese glyph between year and time
+        cleaned = re.sub(r"(\d{4})\s*[^\w\s,:]+\s*(\d{1,2}:)", r"\1 • \2", raw)
+        cleaned = re.sub(r"(\d{4})\s+[စဓ+.]\s*(\d{1,2}:)", r"\1 • \2", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" .•:-")
 
-    # 4. Amount
-    amount = ""
+        # If AM/PM wrapped to one of the next two lines, append it
+        if not re.search(r"\b[AP]M\b", cleaned, flags=re.IGNORECASE):
+            after = joined[m.end():].splitlines()[:3]
+            for nxt in after:
+                am_m = re.search(r"\b(AM|PM)\b", nxt, flags=re.IGNORECASE)
+                if am_m:
+                    cleaned = f"{cleaned} {am_m.group(1).upper()}"
+                    break
+        return cleaned
+    return ""
+
+
+def _extract_amount(norm_text: str) -> str:
     amt_patterns = [
-        r"(?:amount|total\s*amount|ပမာဏ)\s*[:\-]?\s*-?\s*([\d,]+(?:\.\d{1,2})?)\s*(ks|mmk|kyat|ကျပ်)?",
-        r"-?\s*([\d,]{3,}(?:\.\d{1,2})?)\s*(ks|mmk|kyat|ကျပ်)\b",
+        r"(?:ပမာဏ|amount|total\s*amount)\s*[:\-]?\s*-?\s*([\d,]+(?:\.\d{1,2})?)\s*(ks|mmk|kyat|ကျပ်|ကျပ|ကျုပ်)?",
+        r"-?\s*([\d,]{3,}(?:\.\d{1,2})?)\s*(ks|mmk|kyat|ကျပ်|ကျပ|ကျုပ်)\b",
     ]
     for pat in amt_patterns:
-        for m in re.finditer(pat, joined, flags=re.IGNORECASE):
-            val = m.group(1).replace(",", "")
+        for m in re.finditer(pat, norm_text, flags=re.IGNORECASE):
+            num_str = m.group(1).strip()
             try:
-                if float(val) <= 0:
+                if float(num_str.replace(",", "")) <= 0:
                     continue
             except ValueError:
                 continue
             cur = (m.group(2) or "MMK").upper()
-            if cur in ("KS", "KYAT", "ကျပ်"):
+            if cur in ("KS", "KYAT", "ကျပ်", "ကျပ", "ကျုပ်"):
                 cur = "MMK"
-            amount = f"{m.group(1)} {cur}"
-            break
-        if amount:
-            break
+            return f"{num_str} {cur}"
+    return ""
+
+
+def parse_receipt_text(
+    raw_text: str,
+    ascii_text: str = "",
+    known_methods: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, str]:
+    """
+    Parse OCR text from Myanmar/English payment screenshots (KBZPay, WavePay, AYA Pay, etc.)
+    into payment_method, amount, transaction_no, transaction_time, and cleaned raw_text.
+    """
+    combined = f"{raw_text or ''}\n{ascii_text or ''}".strip()
+    norm_primary = normalize_burmese_text(raw_text or "")
+    norm_combined = normalize_burmese_text(combined)
+
+    method = _detect_payment_method(norm_combined, known_methods=known_methods)
+    tx_no = _extract_tx_no(norm_combined, ascii_text=normalize_burmese_text(ascii_text or ""))
+    tx_time = _extract_tx_time(norm_primary) or _extract_tx_time(norm_combined)
+    amount = _extract_amount(norm_primary) or _extract_amount(norm_combined)
+
+    # Clean noise lines from raw_text for display
+    clean_lines: List[str] = []
+    for ln in norm_primary.splitlines():
+        s = ln.strip()
+        if not s or len(s) <= 1:
+            continue
+        if re.fullmatch(r"[\W_°•.·~`'|]+", s):
+            continue
+        clean_lines.append(s)
 
     return {
         "payment_method": method,
         "transaction_time": tx_time,
         "transaction_no": tx_no,
         "amount": amount,
-        "raw_text": "\n".join(lines)[:450],
+        "raw_text": "\n".join(clean_lines)[:450],
     }
 
 
-def _call_cloud_vision(image_bytes: bytes) -> Dict[str, Any]:
-    """Extract text via Google Cloud Vision TEXT_DETECTION and parse receipt fields."""
-    api_key = os.getenv("GOOGLE_VISION_API_KEY", "").strip()
-    headers = {"Content-Type": "application/json"}
-    params = {}
-    if api_key:
-        params["key"] = api_key
-    else:
-        token = _get_gcp_token("https://www.googleapis.com/auth/cloud-vision")
-        if not token:
-            return {"ok": False, "error": "Cloud Vision credentials not configured"}
-        headers["Authorization"] = f"Bearer {token}"
-
-    payload = {
-        "requests": [{
-            "image": {"content": base64.b64encode(image_bytes).decode("ascii")},
-            "features": [{"type": "TEXT_DETECTION", "maxResults": 1}],
-        }]
-    }
-    try:
-        resp = requests.post(
-            "https://vision.googleapis.com/v1/images:annotate",
-            headers=headers,
-            params=params,
-            json=payload,
-            timeout=6,
-        )
-        if resp.status_code != 200:
-            return {"ok": False, "provider": "none", "error": f"Vision HTTP {resp.status_code}: {resp.text[:200]}"}
-        data = resp.json()
-        responses = data.get("responses") or []
-        if not responses:
-            return {"ok": False, "provider": "none", "error": "Empty Vision response"}
-        if responses[0].get("error"):
-            return {"ok": False, "provider": "none", "error": str(responses[0]["error"])}
-        full_text = (responses[0].get("fullTextAnnotation", {}).get("text") or "").strip()
-        if not full_text:
-            anns = responses[0].get("textAnnotations") or []
-            full_text = (anns[0].get("description") or "").strip() if anns else ""
-        if not full_text:
-            return {"ok": False, "provider": "none", "error": "No text detected in screenshot"}
-        parsed = parse_receipt_text(full_text)
-        return {"ok": True, "provider": "vision", **parsed, "error": ""}
-    except Exception as e:
-        return {"ok": False, "provider": "none", "error": f"Vision exception: {e}"}
+def _prep_mya_image(img: Image.Image) -> Image.Image:
+    """Upscale 2x and boost contrast so Burmese stacked glyphs and digits read cleanly."""
+    g = img.convert("L")
+    w, h = g.size
+    if max(w, h) < 2600:
+        g = g.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+    return ImageEnhance.Contrast(g).enhance(1.5)
 
 
-def analyze_screenshot_bytes(image_bytes: bytes, file_path: str = "") -> Dict[str, Any]:
-    """Run receipt extraction on raw image bytes (Gemini primary, Cloud Vision fallback)."""
+def analyze_screenshot_bytes(
+    image_bytes: bytes,
+    file_path: str = "",
+    known_methods: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Run local Python tesserocr OCR on raw image bytes."""
     if not image_bytes:
         return {"ok": False, "provider": "none", "error": "Empty image"}
 
-    mime_type = _detect_mime_type(image_bytes, file_path)
+    try:
+        img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        td = _ensure_tessdata(("eng", "mya"))
 
-    # 1. Gemini Vision (best for both Burmese & English Myanmar wallet receipts)
-    res = _call_gemini(image_bytes, mime_type)
-    if res.get("ok"):
-        return res
-    gemini_err = res.get("error", "")
+        # Pass 1: fast English OCR (gets exact ASCII Tran No, KBZPay/AYA/CB, English dates/notes)
+        with tesserocr.PyTessBaseAPI(path=td, lang="eng") as api:
+            api.SetImage(img)
+            eng_text = api.GetUTF8Text() or ""
 
-    # 2. Google Cloud Vision fallback
-    res_vis = _call_cloud_vision(image_bytes)
-    if res_vis.get("ok"):
-        return res_vis
-    vision_err = res_vis.get("error", "")
+        eng_parsed = parse_receipt_text(eng_text, ascii_text=eng_text, known_methods=known_methods)
 
-    err_summary = " | ".join(e for e in (gemini_err, vision_err) if e)
-    print(f"[ocr] Extraction unavailable: {err_summary}")
-    return {
-        "ok": False,
-        "provider": "none",
-        "payment_method": "",
-        "transaction_time": "",
-        "transaction_no": "",
-        "amount": "",
-        "raw_text": "",
-        "error": err_summary,
-    }
+        # If Pass 1 already cleanly extracted Time, Tran No, and Amount (e.g. KBZPay), we're done!
+        if eng_parsed["transaction_time"] and eng_parsed["transaction_no"] and eng_parsed["amount"]:
+            return {
+                "ok": True,
+                "provider": "tesserocr",
+                **eng_parsed,
+                "error": "",
+            }
+
+        # Pass 2: Myanmar OCR on 2x contrast-enhanced grayscale image (for Burmese receipts like WavePay)
+        mya_img = _prep_mya_image(img)
+        with tesserocr.PyTessBaseAPI(path=td, lang="mya") as api:
+            api.SetImage(mya_img)
+            mya_text = api.GetUTF8Text() or ""
+
+        merged_parsed = parse_receipt_text(
+            mya_text if mya_text.strip() else eng_text,
+            ascii_text=eng_text,
+            known_methods=known_methods,
+        )
+        # Ensure clean ASCII payment_method/raw_text if mya_text missed them
+        if not merged_parsed["payment_method"] and eng_parsed["payment_method"]:
+            merged_parsed["payment_method"] = eng_parsed["payment_method"]
+
+        return {
+            "ok": True,
+            "provider": "tesserocr",
+            **merged_parsed,
+            "error": "",
+        }
+    except Exception as e:
+        print(f"[ocr] tesserocr error: {e}")
+        return {
+            "ok": False,
+            "provider": "none",
+            "payment_method": "",
+            "transaction_time": "",
+            "transaction_no": "",
+            "amount": "",
+            "raw_text": "",
+            "error": str(e),
+        }
 
 
 def analyze_payment_screenshot(bot, file_id: str) -> Dict[str, Any]:
@@ -353,7 +317,17 @@ def analyze_payment_screenshot(bot, file_id: str) -> Dict[str, Any]:
     try:
         file_info = bot.get_file(file_id)
         image_bytes = bot.download_file(file_info.file_path)
-        return analyze_screenshot_bytes(image_bytes, file_info.file_path or "")
+        known_methods = None
+        try:
+            from lib import sheets
+            known_methods = sheets.get_active_payment_methods()
+        except Exception:
+            pass
+        return analyze_screenshot_bytes(
+            image_bytes,
+            file_path=file_info.file_path or "",
+            known_methods=known_methods,
+        )
     except Exception as e:
         print(f"[ocr] Telegram file download error for {file_id}: {e}")
         return {
@@ -383,7 +357,7 @@ def format_ocr_details(ocr_data: Optional[Dict[str, Any]], max_caption_remaining
     raw_text = str(ocr_data.get("raw_text") or ocr_data.get("ss_text") or "").strip()
 
     if not any((tx_time, tx_no, amount, method, raw_text)):
-        return "\n🔍 *Screenshot Read*\n_Auto-read unavailable (check screenshot image)_"
+        return "\n🔍 *Screenshot Read*\n_Could not extract text from screenshot_"
 
     lines: List[str] = ["", "🔍 *Screenshot Read*"]
     lines.append(f"SS Method {escape_md(method or 'N/A')}")

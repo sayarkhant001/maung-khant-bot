@@ -48,14 +48,20 @@ def cron():
 
 @app.route("/api/debug", methods=["GET"])
 def debug():
-    result = {"version": "2026-11-27-seq-ocr"}
+    result = {"version": "2026-11-27-py-ocr"}
 
     # 1. Check raw env vars
     result["env_BOT_TOKEN"]    = "SET" if os.getenv("BOT_TOKEN") else "MISSING"
     result["env_ADMIN_ID"]     = "SET" if os.getenv("ADMIN_ID") else "MISSING"
     result["env_SPREADSHEET"]  = "SET" if os.getenv("GOOGLE_SPREADSHEET_ID") else "MISSING"
     result["env_SA_JSON"]      = "SET" if os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON_BASE64") else "MISSING"
-    result["env_GEMINI_KEY"]   = "SET" if (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")) else "NOT_SET"
+
+    # 2. Check OCR engine
+    try:
+        from lib import ocr
+        result["ocr"] = ocr.health_check()
+    except Exception as e:
+        result["ocr_error"] = str(e)
 
     # 2. Load config
     try:
