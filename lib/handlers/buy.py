@@ -204,9 +204,11 @@ def register(bot: telebot.TeleBot):
 
         order_id = ""
         st_method = ""
+        state_row_idx = None
         if st and st["state"] == "awaiting_screenshot":
             order_id = str(st["data"].get("order_id", "")).strip()
             st_method = str(st["data"].get("payment_method", "")).strip()
+            state_row_idx = st.get("_row_idx")
         elif st is None or st["state"] in ("", "idle"):
             # Fallback if user_states wasn't populated (e.g. older order)
             pending = sheets.get_latest_pending_order(message.from_user.id)
@@ -224,7 +226,10 @@ def register(bot: telebot.TeleBot):
             )
             return
 
-        _receive_screenshot(bot, message, order_id, file_id, st_method, is_document=is_doc)
+        _receive_screenshot(
+            bot, message, order_id, file_id, st_method,
+            is_document=is_doc, state_row_idx=state_row_idx,
+        )
 
     @bot.message_handler(content_types=["text"], func=lambda m: bool(m.text) and not m.text.startswith("/"))
     def on_text_message(message: types.Message):
@@ -389,7 +394,15 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
     )
 
 
-def _receive_screenshot(bot, message, order_id: str, file_id: str, st_method: str = "", is_document: bool = False):
+def _receive_screenshot(
+    bot,
+    message,
+    order_id: str,
+    file_id: str,
+    st_method: str = "",
+    is_document: bool = False,
+    state_row_idx: int | None = None,
+):
     order = sheets.get_order(order_id)
     if not order:
         _clear_chat_state(bot, message.chat.id)
@@ -420,8 +433,24 @@ def _receive_screenshot(bot, message, order_id: str, file_id: str, st_method: st
         if detected and detected.lower() != "unknown":
             payment_method = detected
 
-    sheets.attach_screenshot(order["order_id"], file_id, payment_method, ocr_data=ocr_data)
-    _clear_chat_state(bot, message.chat.id)
+    sheets.attach_screenshot(
+        order["order_id"],
+        file_id,
+        payment_method,
+        ocr_data=ocr_data,
+        row_idx=order.get("_row_idx"),
+    )
+
+    # Notify admin first so an alert is never lost on serverless timeout
+    _notify_admin_order(
+        bot=bot,
+        order=order,
+        file_id=file_id,
+        payment_method=payment_method,
+        from_user=message.from_user,
+        ocr_data=ocr_data,
+        is_document=is_document,
+    )
 
     send_markdown_safe(
         bot,
@@ -432,15 +461,11 @@ def _receive_screenshot(bot, message, order_id: str, file_id: str, st_method: st
         ),
     )
 
-    _notify_admin_order(
-        bot=bot,
-        order=order,
-        file_id=file_id,
-        payment_method=payment_method,
-        from_user=message.from_user,
-        ocr_data=ocr_data,
-        is_document=is_document,
-    )
+    bot.clear_step_handler_by_chat_id(message.chat.id)
+    try:
+        sheets.clear_user_state(message.chat.id, row_idx=state_row_idx)
+    except Exception:
+        pass
 
 
 def _notify_admin_order(

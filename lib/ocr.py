@@ -317,17 +317,21 @@ def analyze_payment_screenshot(bot, file_id: str) -> Dict[str, Any]:
     try:
         file_info = bot.get_file(file_id)
         image_bytes = bot.download_file(file_info.file_path)
-        known_methods = None
-        try:
-            from lib import sheets
-            known_methods = sheets.get_active_payment_methods()
-        except Exception:
-            pass
-        return analyze_screenshot_bytes(
+        res = analyze_screenshot_bytes(
             image_bytes,
             file_path=file_info.file_path or "",
-            known_methods=known_methods,
         )
+        # Only query Google Sheets payment_methods if payment_method wasn't detected from text
+        if res.get("ok") and not res.get("payment_method") and res.get("raw_text"):
+            try:
+                from lib import sheets
+                known_methods = sheets.get_active_payment_methods()
+                detected = _detect_payment_method(res["raw_text"], known_methods=known_methods)
+                if detected:
+                    res["payment_method"] = detected
+            except Exception:
+                pass
+        return res
     except Exception as e:
         print(f"[ocr] Telegram file download error for {file_id}: {e}")
         return {

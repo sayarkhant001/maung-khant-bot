@@ -58,8 +58,10 @@ def _corrected_utcnow() -> datetime:
 # Patch google-auth to use corrected time for JWT signing
 _ga_helpers.utcnow = _corrected_utcnow  # type: ignore
 
-# Sync once at import time
-_sync_clock()
+# Sync at import time on Windows (where local clock drift can break JWT);
+# Vercel Linux containers are NTP-synced so skip extra startup round-trip there.
+if os.name == "nt":
+    _sync_clock()
 
 
 # ─── Sheet Column Definitions ─────────────────────────────────────────────────
@@ -152,7 +154,14 @@ def _get_spreadsheet() -> gspread.Spreadsheet:
 
 
 def get_sheet(name: str) -> gspread.Worksheet:
-    """Get or cache a worksheet by name."""
+    """Get or cache a worksheet by name (bulk-loads all worksheet handles in 1 call)."""
+    if name not in _sheet_cache:
+        ss = _get_spreadsheet()
+        try:
+            for w in ss.worksheets():
+                _sheet_cache[w.title] = w
+        except Exception:
+            pass
     if name not in _sheet_cache:
         ss = _get_spreadsheet()
         try:
@@ -190,8 +199,9 @@ def _orders_to_dicts() -> List[Dict[str, Any]]:
     """Return all order rows while preserving zero-padded numeric order IDs."""
     ws = get_sheet("orders")
     records = ws.get_all_records(default_blank="", numericise_ignore=[1])
-    for r in records:
+    for idx, r in enumerate(records):
         r["order_id"] = _normalize_order_id(r.get("order_id", ""))
+        r["_row_idx"] = idx + 2
     return records
 
 
@@ -438,10 +448,11 @@ def get_user_orders(user_id: int) -> List[Dict]:
     return [r for r in records if str(r.get("user_id")) == str(user_id)]
 
 
-def update_order(order_id: str, **kwargs):
+def update_order(order_id: str, row_idx: Optional[int] = None, **kwargs):
     ws = get_sheet("orders")
     headers = SHEET_SCHEMAS["orders"]
-    row_idx = _find_row(ws, "order_id", order_id, headers)
+    if not row_idx:
+        row_idx = _find_row(ws, "order_id", order_id, headers)
     if not row_idx:
         return
     _update_row_fields(ws, row_idx, headers, kwargs)
@@ -452,6 +463,7 @@ def attach_screenshot(
     file_id: str,
     payment_method: str,
     ocr_data: Optional[Dict[str, Any]] = None,
+    row_idx: Optional[int] = None,
 ):
     fields: Dict[str, Any] = {
         "screenshot_file_id": file_id,
@@ -466,7 +478,7 @@ def attach_screenshot(
             "ss_method": str(ocr_data.get("payment_method", "") or ""),
             "ss_text": str(ocr_data.get("raw_text", "") or "")[:1000],
         })
-    update_order(order_id, **fields)
+    update_order(order_id, row_idx=row_idx, **fields)
 
 
 def approve_order(order_id: str, admin_note: str = "") -> Optional[Dict]:
@@ -764,7 +776,7 @@ def get_user_state(chat_id: int) -> Optional[Dict[str, Any]]:
     ws = get_sheet("user_states")
     records = ws.get_all_records(default_blank="", numericise_ignore=["all"])
     target = str(chat_id)
-    for r in records:
+    for idx, r in enumerate(records):
         if str(r.get("chat_id", "")).strip() == target:
             raw_data = r.get("data", "")
             try:
@@ -777,17 +789,19 @@ def get_user_state(chat_id: int) -> Optional[Dict[str, Any]]:
                 "state": str(r.get("state", "")).strip(),
                 "data": parsed,
                 "updated_at": str(r.get("updated_at", "")),
+                "_row_idx": idx + 2,
             }
     return None
 
 
-def set_user_state(chat_id: int, state: str, data: Optional[Dict[str, Any]] = None):
+def set_user_state(chat_id: int, state: str, data: Optional[Dict[str, Any]] = None, row_idx: Optional[int] = None):
     """Create or update the persisted state for chat_id in Google Sheets."""
     ws = get_sheet("user_states")
     headers = SHEET_SCHEMAS["user_states"]
     payload = json.dumps(data or {})
     now = _now()
-    row_idx = _find_row(ws, "chat_id", str(chat_id), headers)
+    if not row_idx:
+        row_idx = _find_row(ws, "chat_id", str(chat_id), headers)
     if row_idx:
         _update_row_fields(ws, row_idx, headers, {
             "state": state,
@@ -798,11 +812,12 @@ def set_user_state(chat_id: int, state: str, data: Optional[Dict[str, Any]] = No
         ws.append_row([str(chat_id), state, payload, now], value_input_option="RAW")
 
 
-def clear_user_state(chat_id: int):
+def clear_user_state(chat_id: int, row_idx: Optional[int] = None):
     """Reset persisted state for chat_id to idle (no-op if no row exists)."""
     ws = get_sheet("user_states")
     headers = SHEET_SCHEMAS["user_states"]
-    row_idx = _find_row(ws, "chat_id", str(chat_id), headers)
+    if not row_idx:
+        row_idx = _find_row(ws, "chat_id", str(chat_id), headers)
     if row_idx:
         _update_row_fields(ws, row_idx, headers, {
             "state": "idle",
