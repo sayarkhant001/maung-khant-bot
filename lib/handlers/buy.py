@@ -234,6 +234,7 @@ def register(bot: telebot.TeleBot):
             return
 
         state = st["state"]
+        srow = st.get("_row_idx")
         if state == "awaiting_email":
             _collect_email(bot, message, st["data"])
         elif state == "awaiting_screenshot":
@@ -248,12 +249,37 @@ def register(bot: telebot.TeleBot):
         elif state == "awaiting_coupon":
             from lib.handlers.gift import process_coupon_message
             process_coupon_message(bot, message)
-        elif state == "admin_deliver" and message.from_user.id == config.ADMIN_ID:
-            from lib.handlers.admin import deliver_product_for_order
-            deliver_product_for_order(bot, message, st["data"].get("order_id", ""))
-        elif state == "admin_decline" and message.from_user.id == config.ADMIN_ID:
-            from lib.handlers.admin import decline_order_for_id
-            decline_order_for_id(bot, message, st["data"].get("order_id", ""))
+        elif message.from_user.id == config.ADMIN_ID:
+            if state == "admin_deliver":
+                from lib.handlers.admin import deliver_product_for_order
+                deliver_product_for_order(bot, message, st["data"].get("order_id", ""))
+            elif state == "admin_decline":
+                from lib.handlers.admin import decline_order_for_id
+                decline_order_for_id(bot, message, st["data"].get("order_id", ""))
+            elif state == "admin_broadcast":
+                from lib.handlers.admin import execute_broadcast
+                execute_broadcast(bot, message, row_idx=srow)
+            elif state == "admin_coupon_new":
+                from lib.handlers.admin import create_coupon_from_message
+                create_coupon_from_message(bot, message, row_idx=srow)
+            elif state == "admin_manual_order":
+                from lib.handlers.admin_manual_order import handle_manual_order_step
+                handle_manual_order_step(bot, message, st["data"], row_idx=srow)
+            elif state == "admin_renewal_expiry":
+                from lib.handlers.admin_manual_order import handle_renewal_expiry_input
+                handle_renewal_expiry_input(bot, message, st["data"], row_idx=srow)
+            elif state == "admin_plan_add":
+                from lib.handlers.admin_plans import handle_plan_add_step
+                handle_plan_add_step(bot, message, st["data"], row_idx=srow)
+            elif state == "admin_plan_edit":
+                from lib.handlers.admin_plans import handle_plan_edit_save
+                handle_plan_edit_save(bot, message, st["data"], row_idx=srow)
+            elif state == "admin_pm_add":
+                from lib.handlers.admin_payments import handle_pm_add_step
+                handle_pm_add_step(bot, message, st["data"], row_idx=srow)
+            elif state == "admin_pm_edit":
+                from lib.handlers.admin_payments import handle_pm_edit_save
+                handle_pm_edit_save(bot, message, st["data"], row_idx=srow)
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────

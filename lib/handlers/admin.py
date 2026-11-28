@@ -119,6 +119,62 @@ def decline_order_for_id(bot: telebot.TeleBot, message: types.Message, order_id:
     bot.send_message(message.chat.id, f"✅ Order `{order_id}` declined.", parse_mode="Markdown")
 
 
+def execute_broadcast(bot: telebot.TeleBot, message: types.Message, row_idx=None):
+    try:
+        sheets.clear_user_state(message.chat.id, row_idx=row_idx)
+    except Exception:
+        pass
+    text = message.text or ""
+    if not text or text == "❌ Cancel":
+        bot.send_message(message.chat.id, "❌ Broadcast cancelled.")
+        return
+
+    users = sheets.get_all_users()
+    success = 0
+    fail = 0
+    for u in users:
+        if str(u.get("is_blocked", "")).upper() == "TRUE":
+            continue
+        try:
+            chat_id = int(u.get("chat_id") or u.get("user_id"))
+            send_markdown_safe(bot, chat_id, text)
+            success += 1
+        except Exception:
+            fail += 1
+
+    bot.send_message(
+        message.chat.id,
+        f"📢 Broadcast complete.\n✅ Sent: {success}\n❌ Failed: {fail}",
+    )
+
+
+def create_coupon_from_message(bot: telebot.TeleBot, message: types.Message, row_idx=None):
+    try:
+        sheets.clear_user_state(message.chat.id, row_idx=row_idx)
+    except Exception:
+        pass
+    if (message.text or "").strip() == "❌ Cancel":
+        bot.send_message(message.chat.id, "❌ Cancelled.")
+        return
+    try:
+        parts = (message.text or "").strip().split()
+        if len(parts) < 5:
+            raise ValueError("Not enough parts")
+        code, product, plan, days, max_uses = parts[0], parts[1], parts[2], int(parts[3]), int(parts[4])
+        sheets.create_coupon(code, product.upper(), plan, days, max_uses)
+        send_markdown_safe(
+            bot,
+            message.chat.id,
+            f"✅ Coupon created!\nCode: `{sanitize_code(code.upper())}`\nProduct: {escape_md(product.upper())}\nPlan: {escape_md(plan)}\nDays: {days}\nMax Uses: {max_uses}",
+        )
+    except Exception as e:
+        bot.send_message(
+            message.chat.id,
+            f"❌ Error: {e}\n\nFormat: `CODE PRODUCT PLAN_NAME DAYS MAX_USES`",
+            parse_mode="Markdown",
+        )
+
+
 def register(bot: telebot.TeleBot):
 
     @bot.message_handler(commands=["admin"])
@@ -475,42 +531,12 @@ Orders:     {len(orders)}"""
         if not is_admin(call.from_user.id):
             return
         bot.answer_callback_query(call.id)
-        try:
-            sheets.clear_user_state(call.message.chat.id)
-        except Exception:
-            pass
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        sheets.set_user_state(call.message.chat.id, "admin_broadcast", {})
         bot.send_message(
             call.message.chat.id,
-            "📢 *Broadcast*\n\nSend the message to broadcast to all users:",
+            "📢 *Broadcast*\n\nSend the message to broadcast to all users (or send `❌ Cancel`):",
             parse_mode="Markdown",
-        )
-        bot.register_next_step_handler_by_chat_id(
-            call.message.chat.id,
-            lambda m: _do_broadcast(bot, m)
-        )
-
-    def _do_broadcast(bot: telebot.TeleBot, message: types.Message):
-        text = message.text or ""
-        if not text:
-            bot.send_message(message.chat.id, "❌ Empty message. Broadcast cancelled.")
-            return
-
-        users = sheets.get_all_users()
-        success = 0
-        fail = 0
-        for u in users:
-            if str(u.get("is_blocked", "")).upper() == "TRUE":
-                continue
-            try:
-                chat_id = int(u.get("chat_id") or u.get("user_id"))
-                bot.send_message(chat_id, text, parse_mode="Markdown")
-                success += 1
-            except Exception:
-                fail += 1
-
-        bot.send_message(
-            message.chat.id,
-            f"📢 Broadcast complete.\n✅ Sent: {success}\n❌ Failed: {fail}",
         )
 
     # ── Coupons ───────────────────────────────────────────────────────────────
@@ -535,10 +561,8 @@ Orders:     {len(orders)}"""
         if not is_admin(call.from_user.id):
             return
         bot.answer_callback_query(call.id)
-        try:
-            sheets.clear_user_state(call.message.chat.id)
-        except Exception:
-            pass
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        sheets.set_user_state(call.message.chat.id, "admin_coupon_new", {})
         bot.send_message(
             call.message.chat.id,
             "🎟️ *New Coupon*\n\n"
@@ -546,10 +570,6 @@ Orders:     {len(orders)}"""
             "`CODE PRODUCT PLAN_NAME DAYS MAX_USES`\n\n"
             "Example:\n`GIFT2024 VPN 30GB-30Day 30 5`",
             parse_mode="Markdown",
-        )
-        bot.register_next_step_handler_by_chat_id(
-            call.message.chat.id,
-            lambda m: _create_coupon(bot, m)
         )
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("admin_coupon_toggle_"))
@@ -603,25 +623,6 @@ Orders:     {len(orders)}"""
             types.InlineKeyboardButton("⬅️ Back", callback_data="admin_coupons"),
         )
         edit_markdown_safe(bot, call.message.chat.id, call.message.message_id, text, reply_markup=markup)
-
-    def _create_coupon(bot: telebot.TeleBot, message: types.Message):
-        try:
-            parts = message.text.strip().split()
-            if len(parts) < 5:
-                raise ValueError("Not enough parts")
-            code, product, plan, days, max_uses = parts[0], parts[1], parts[2], int(parts[3]), int(parts[4])
-            coupon = sheets.create_coupon(code, product.upper(), plan, days, max_uses)
-            bot.send_message(
-                message.chat.id,
-                f"✅ Coupon created!\nCode: `{code}`\nProduct: {product}\nPlan: {plan}\nDays: {days}\nMax Uses: {max_uses}",
-                parse_mode="Markdown",
-            )
-        except Exception as e:
-            bot.send_message(
-                message.chat.id,
-                f"❌ Error: {e}\n\nFormat: `CODE PRODUCT PLAN_NAME DAYS MAX_USES`",
-                parse_mode="Markdown",
-            )
 
     # ── 42-Day Manual Renewals List ───────────────────────────────────────────
 

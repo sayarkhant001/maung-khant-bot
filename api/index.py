@@ -40,8 +40,10 @@ def webhook():
 @app.route("/api/cron", methods=["GET"])
 def cron():
     from api.cron import run_cron, CRON_SECRET
-    secret = request.headers.get("x-cron-secret", "")
-    if CRON_SECRET and secret != CRON_SECRET:
+    header_secret = request.headers.get("x-cron-secret", "").strip()
+    auth_header = request.headers.get("Authorization", "").strip()
+    bearer_secret = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    if CRON_SECRET and CRON_SECRET not in (header_secret, bearer_secret):
         return jsonify({"error": "Unauthorized"}), 401
     return jsonify(run_cron())
 
@@ -50,7 +52,7 @@ def cron():
 
 @app.route("/api/debug", methods=["GET"])
 def debug():
-    result = {"version": "2026-11-28-ord-seq"}
+    result = {"version": "2026-11-28-full-prod"}
 
     # 1. Check raw env vars
     result["env_BOT_TOKEN"]    = "SET" if os.getenv("BOT_TOKEN") else "MISSING"

@@ -889,10 +889,10 @@ def create_manual_subscription(user_id: int, chat_id: int, username: str,
     )
     update_order(order["order_id"], status="manual", subscription_id=sub["id"])
 
-    # If this is a long plan needing 42-day manual renewal, register it
+    # If this is a long plan needing 41/42-day manual renewal, register it
     if needs_manual_renewal:
         register_manual_renewal(sub["id"], user_id, username,
-                                product_type, plan_name, sub["expiry_date"])
+                                product_type, plan_name, sub["expiry_date"], plan_days=days)
 
     return sub
 
