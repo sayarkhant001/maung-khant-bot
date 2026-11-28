@@ -21,15 +21,15 @@ def register(bot: telebot.TeleBot):
         bot.answer_callback_query(call.id)
         markup = types.InlineKeyboardMarkup(row_width=1)
         markup.add(
-            types.InlineKeyboardButton("📊 Active Subscriptions",  callback_data="report_active_subs"),
-            types.InlineKeyboardButton("📅 Daily Summary",         callback_data="report_daily"),
-            types.InlineKeyboardButton("📅 Weekly Summary",        callback_data="report_weekly"),
-            types.InlineKeyboardButton("📄 Export CSV (Active)",   callback_data="report_export_active"),
-            types.InlineKeyboardButton("📄 Export CSV (All)",      callback_data="report_export_all"),
+            types.InlineKeyboardButton("📊 လက်ရှိ Subscription များ",  callback_data="report_active_subs"),
+            types.InlineKeyboardButton("📅 နေ့စဉ် အစီရင်ခံစာ",         callback_data="report_daily"),
+            types.InlineKeyboardButton("📅 အပတ်စဉ် အစီရင်ခံစာ",        callback_data="report_weekly"),
+            types.InlineKeyboardButton("📄 CSV ထုတ်ရန် (Active)",   callback_data="report_export_active"),
+            types.InlineKeyboardButton("📄 CSV ထုတ်ရန် (All)",      callback_data="report_export_all"),
             types.InlineKeyboardButton("⬅️ Admin Panel",           callback_data="admin_panel"),
         )
         bot.send_message(call.message.chat.id,
-            "📈 *Reports Dashboard*\n\nSelect a report:",
+            "📈 *အစီရင်ခံစာများ (Reports)*\n\nကြည့်ရှုလိုသော အစီရင်ခံစာကို ရွေးချယ်ပါ -",
             parse_mode="Markdown", reply_markup=markup)
 
     # ── Active Subscriptions Report ───────────────────────────────────────────
@@ -37,7 +37,7 @@ def register(bot: telebot.TeleBot):
     @bot.callback_query_handler(func=lambda c: c.data == "report_active_subs")
     def cb_active_subs(call: types.CallbackQuery):
         if not is_admin(call.from_user.id): return
-        bot.answer_callback_query(call.id, "Generating...")
+        bot.answer_callback_query(call.id, "စာရင်းပြုစုနေပါသည်...")
 
         subs = sheets._sheet_to_dicts(sheets.get_sheet("subscriptions"))
         now = datetime.utcnow() + timedelta(seconds=getattr(sheets, '_clock_offset_seconds', 0))
@@ -61,11 +61,11 @@ def register(bot: telebot.TeleBot):
         expired_count = sum(1 for s in subs if str(s.get("status","")).lower() == "expired")
         total_users = len(sheets._sheet_to_dicts(sheets.get_sheet("users")))
 
-        text = (f"📊 *Active Subscriptions Report*\n"
+        text = (f"📊 *လက်ရှိ Subscription အစီရင်ခံစာ*\n"
                 f"━━━━━━━━━━━━━━━━━━━\n"
-                f"👥 Total Users:    {total_users}\n"
-                f"✅ Active Subs:    {len(active)}\n"
-                f"❌ Expired Subs:   {expired_count}\n"
+                f"👥 စုစုပေါင်းသုံးစွဲသူ: {total_users}\n"
+                f"✅ သက်တမ်းရှိ:        {len(active)}\n"
+                f"❌ သက်တမ်းကုန်:       {expired_count}\n"
                 f"━━━━━━━━━━━━━━━━━━━\n")
         for pt, cnt in sorted(by_type.items()):
             emoji = {"ZOOM": "🎥", "CANVA": "🎨", "VPN": "🔐"}.get(pt, "📦")
@@ -73,9 +73,9 @@ def register(bot: telebot.TeleBot):
 
         markup = types.InlineKeyboardMarkup(row_width=1)
         markup.add(
-            types.InlineKeyboardButton("📄 Export CSV (Active)", callback_data="report_export_active"),
-            types.InlineKeyboardButton("📄 Export CSV (All)",    callback_data="report_export_all"),
-            types.InlineKeyboardButton("⬅️ Back",               callback_data="admin_reports"),
+            types.InlineKeyboardButton("📄 CSV ထုတ်ရန် (Active)", callback_data="report_export_active"),
+            types.InlineKeyboardButton("📄 CSV ထုတ်ရန် (All)",    callback_data="report_export_all"),
+            types.InlineKeyboardButton("⬅️ နောက်သို့",               callback_data="admin_reports"),
         )
         bot.send_message(call.message.chat.id, text, parse_mode="Markdown", reply_markup=markup)
 
@@ -84,14 +84,14 @@ def register(bot: telebot.TeleBot):
     @bot.callback_query_handler(func=lambda c: c.data == "report_daily")
     def cb_daily(call: types.CallbackQuery):
         if not is_admin(call.from_user.id): return
-        bot.answer_callback_query(call.id, "Calculating...")
-        _send_period_report(bot, call.message.chat.id, days=1, label="Daily")
+        bot.answer_callback_query(call.id, "တွက်ချက်နေပါသည်...")
+        _send_period_report(bot, call.message.chat.id, days=1, label="နေ့စဉ်")
 
     @bot.callback_query_handler(func=lambda c: c.data == "report_weekly")
     def cb_weekly(call: types.CallbackQuery):
         if not is_admin(call.from_user.id): return
-        bot.answer_callback_query(call.id, "Calculating...")
-        _send_period_report(bot, call.message.chat.id, days=7, label="Weekly")
+        bot.answer_callback_query(call.id, "တွက်ချက်နေပါသည်...")
+        _send_period_report(bot, call.message.chat.id, days=7, label="အပတ်စဉ်")
 
     def _send_period_report(bot, chat_id, days, label):
         orders = sheets._sheet_to_dicts(sheets.get_sheet("orders"))
@@ -116,16 +116,16 @@ def register(bot: telebot.TeleBot):
             pt = str(o.get("product_type","?")).upper()
             by_product[pt] = by_product.get(pt, 0) + 1
 
-        text = (f"📅 *{label} Report* ({now.strftime('%Y-%m-%d')})\n"
+        text = (f"📅 *{label} အစီရင်ခံစာ* ({now.strftime('%Y-%m-%d')})\n"
                 f"━━━━━━━━━━━━━━━━━━━\n"
-                f"🧾 Orders:     {len(period_orders)}\n"
-                f"💰 Revenue:    {total_revenue:,} MMK\n"
+                f"🧾 အော်ဒါ:    {len(period_orders)} ခု\n"
+                f"💰 ဝင်ငွေ:     {total_revenue:,} MMK\n"
                 f"━━━━━━━━━━━━━━━━━━━\n")
         for pt, cnt in sorted(by_product.items()):
-            text += f"  {pt}: {cnt} orders\n"
+            text += f"  {pt}: {cnt} ခု\n"
 
         markup = types.InlineKeyboardMarkup()
-        markup.add(types.InlineKeyboardButton("⬅️ Reports", callback_data="admin_reports"))
+        markup.add(types.InlineKeyboardButton("⬅️ အစီရင်ခံစာများ", callback_data="admin_reports"))
         bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=markup)
 
     # ── CSV Export ────────────────────────────────────────────────────────────
@@ -134,7 +134,7 @@ def register(bot: telebot.TeleBot):
     def cb_export_csv(call: types.CallbackQuery):
         if not is_admin(call.from_user.id): return
         include_expired = call.data == "report_export_all"
-        bot.answer_callback_query(call.id, "Generating CSV...")
+        bot.answer_callback_query(call.id, "CSV ဖိုင် ပြုလုပ်နေပါသည်...")
 
         subs = sheets._sheet_to_dicts(sheets.get_sheet("subscriptions"))
         users = {str(u.get("user_id")): u

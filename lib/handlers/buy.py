@@ -72,7 +72,7 @@ def register(bot: telebot.TeleBot):
     def cb_cat_zoom(call: types.CallbackQuery):
         plans = sheets.get_active_zoom_plans()
         if not plans:
-            bot.answer_callback_query(call.id, "No Zoom plans available right now.", show_alert=True)
+            bot.answer_callback_query(call.id, "လက်ရှိ Zoom Plan မရှိသေးပါ။", show_alert=True)
             return
         bot.answer_callback_query(call.id)
         renew_eligible = sheets.is_renewal_eligible(call.from_user.id, "ZOOM")
@@ -95,7 +95,7 @@ def register(bot: telebot.TeleBot):
     def cb_cat_canva(call: types.CallbackQuery):
         plans = sheets.get_active_canva_plans()
         if not plans:
-            bot.answer_callback_query(call.id, "No Canva plans available right now.", show_alert=True)
+            bot.answer_callback_query(call.id, "လက်ရှိ Canva Plan မရှိသေးပါ။", show_alert=True)
             return
         bot.answer_callback_query(call.id)
         renew_eligible = sheets.is_renewal_eligible(call.from_user.id, "CANVA")
@@ -119,16 +119,16 @@ def register(bot: telebot.TeleBot):
         # Format: pay_method_{order_id}_{method_name}
         raw = call.data[len("pay_method_"):]
         if "_" not in raw:
-            bot.answer_callback_query(call.id, "Invalid selection.", show_alert=True)
+            bot.answer_callback_query(call.id, "ရွေးချယ်မှု မှားယွင်းနေပါသည်။", show_alert=True)
             return
         order_id, method_name = raw.split("_", 1)
 
         order = sheets.get_order(order_id)
         if not order:
-            bot.answer_callback_query(call.id, "Order not found. Please start again.", show_alert=True)
+            bot.answer_callback_query(call.id, "အော်ဒါ မတွေ့ပါ။ အစမှ ပြန်စပေးပါ။", show_alert=True)
             return
         if str(order.get("status", "")).lower() not in ("pending", ""):
-            bot.answer_callback_query(call.id, "This order is already submitted or closed.", show_alert=True)
+            bot.answer_callback_query(call.id, "ဤအော်ဒါကို ပေးပို့ပြီးသား သို့မဟုတ် ပိတ်ပြီးသား ဖြစ်ပါသည်။", show_alert=True)
             return
 
         sheets.update_order(order["order_id"], payment_method=method_name)
@@ -141,12 +141,12 @@ def register(bot: telebot.TeleBot):
         bot.answer_callback_query(call.id)
 
         markup = types.InlineKeyboardMarkup()
-        markup.add(types.InlineKeyboardButton("❌ Cancel", callback_data="menu_home"))
+        markup.add(types.InlineKeyboardButton("❌ ပယ်ဖျက်မည်", callback_data="menu_home"))
 
         prompt_text = (
-            f"✅ Method selected: *{escape_md(method_name)}*\n\n"
-            f"📸 Now send your *payment screenshot* as the next message.\n\n"
-            f"Order ID: `{sanitize_code(order['order_id'])}`"
+            f"✅ ငွေလွှဲနည်းလမ်း ရွေးပြီးပါပြီ - *{escape_md(method_name)}*\n\n"
+            f"📸 ယခု ငွေလွှဲပြေစာ *Screenshot* ကို ဓာတ်ပုံဖြင့် ပေးပို့ပေးပါ။\n\n"
+            f"🆔 Order ID: `{sanitize_code(order['order_id'])}`"
         )
         edit_markdown_safe(
             bot,
@@ -171,7 +171,7 @@ def register(bot: telebot.TeleBot):
             if st and st["state"] == "awaiting_screenshot":
                 bot.send_message(
                     message.chat.id,
-                    "❌ Please send a *photo* (image screenshot) of your payment receipt.",
+                    "❌ ငွေလွှဲပြေစာကို *ဓာတ်ပုံ (Photo/Image)* ဖြင့် ပေးပို့ပေးပါ။",
                     parse_mode="Markdown",
                 )
             return
@@ -179,13 +179,13 @@ def register(bot: telebot.TeleBot):
         st = sheets.get_user_state(message.chat.id)
         if st and st["state"] in ("admin_deliver", "admin_decline"):
             if message.from_user.id == config.ADMIN_ID:
-                bot.send_message(message.chat.id, "❌ Please send a text message for this order action.")
+                bot.send_message(message.chat.id, "❌ ဤလုပ်ဆောင်ချက်အတွက် စာသား (Text) ဖြင့်သာ ပေးပို့ပါ။")
             return
 
         if st and st["state"] == "awaiting_email":
             bot.send_message(
                 message.chat.id,
-                "❌ Please type and send your *email address* first.",
+                "❌ ကျေးဇူးပြု၍ *Email လိပ်စာ* ကို အရင် ရိုက်ထည့်ပေးပို့ပါ။",
                 parse_mode="Markdown",
             )
             return
@@ -193,7 +193,7 @@ def register(bot: telebot.TeleBot):
         if st and st["state"] == "awaiting_coupon":
             bot.send_message(
                 message.chat.id,
-                "❌ Please type and send your *coupon code* as text.",
+                "❌ ကျေးဇူးပြု၍ *Coupon Code* ကို စာသားဖြင့် ရိုက်ထည့်ပေးပို့ပါ။",
                 parse_mode="Markdown",
             )
             return
@@ -216,8 +216,8 @@ def register(bot: telebot.TeleBot):
             send_markdown_safe(
                 bot,
                 message.chat.id,
-                "❌ No active order waiting for payment.\n"
-                "Please tap *Buy Plans* to start an order, or tap a payment method on your order message.",
+                "❌ ငွေပေးချေရန် စောင့်ဆိုင်းနေသော အော်ဒါ မရှိပါ။\n"
+                "ဝယ်ယူရန် *Plan ဝယ်ယူရန်* ကို နှိပ်ပါ သို့မဟုတ် အော်ဒါစာမှ ငွေလွှဲနည်းလမ်းကို ရွေးချယ်ပါ။",
                 reply_markup=back_to_buy(),
             )
             return
@@ -239,10 +239,10 @@ def register(bot: telebot.TeleBot):
             _collect_email(bot, message, st["data"])
         elif state == "awaiting_screenshot":
             markup = types.InlineKeyboardMarkup()
-            markup.add(types.InlineKeyboardButton("❌ Cancel", callback_data="menu_home"))
+            markup.add(types.InlineKeyboardButton("❌ ပယ်ဖျက်မည်", callback_data="menu_home"))
             bot.send_message(
                 message.chat.id,
-                "❌ Please send a *photo* (screenshot) of your payment receipt.",
+                "❌ ကျေးဇူးပြု၍ ငွေလွှဲပြေစာ *ဓာတ်ပုံ (Screenshot)* ကို ပေးပို့ပေးပါ။",
                 parse_mode="Markdown",
                 reply_markup=markup,
             )
@@ -291,7 +291,7 @@ def _handle_plan_selection(bot, call, sheet_name, product_type, plan_id):
     """
     plan = sheets.get_plan(sheet_name, plan_id)
     if not plan:
-        bot.answer_callback_query(call.id, "Plan not found.", show_alert=True)
+        bot.answer_callback_query(call.id, "Plan မတွေ့ပါ။", show_alert=True)
         return
     bot.answer_callback_query(call.id)
 
@@ -310,7 +310,7 @@ def _handle_plan_selection(bot, call, sheet_name, product_type, plan_id):
             },
         )
         markup = types.InlineKeyboardMarkup()
-        markup.add(types.InlineKeyboardButton("❌ Cancel", callback_data="menu_buy"))
+        markup.add(types.InlineKeyboardButton("❌ ပယ်ဖျက်မည်", callback_data="menu_buy"))
         send_markdown_safe(
             bot,
             call.message.chat.id,
@@ -332,7 +332,7 @@ def _collect_email(bot, message, state_data: dict):
             _clear_chat_state(bot, message.chat.id)
             bot.send_message(
                 message.chat.id,
-                "❌ Too many invalid attempts. Please restart with /start.",
+                "❌ မှားယွင်းမှု များပြားနေပါသည်။ /start နှိပ်၍ အစမှ ပြန်စပေးပါ။",
             )
             return
         updated = dict(state_data)
@@ -357,7 +357,7 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
     plan = sheets.get_plan(sheet_name, plan_id)
     if not plan:
         _clear_chat_state(bot, chat_id)
-        bot.send_message(chat_id, "❌ Plan not found. Please try again.")
+        bot.send_message(chat_id, "❌ Plan မတွေ့ပါ။ ထပ်မံကြိုးစားပေးပါ။")
         return
 
     sheets.upsert_user(
@@ -372,7 +372,7 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
     rp = str(plan.get("renew_price", "")).strip()
     if renew_eligible and rp and rp not in ("", "0", "0.0"):
         chosen_price = _parse_price(rp)
-        price_label = f"{rp} MMK (Renewal Price)"
+        price_label = f"{rp} MMK (သက်တမ်းတိုးဈေး)"
     else:
         chosen_price = _parse_price(plan.get("price", 0))
         price_label = f"{plan.get('price', 0)} MMK"
@@ -388,7 +388,7 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
     )
 
     methods = sheets.get_active_payment_methods()
-    methods_text = format_payment_methods(methods) if methods else "_No payment methods configured yet._"
+    methods_text = format_payment_methods(methods) if methods else "_ငွေပေးချေမှု နည်းလမ်းများ မထည့်သွင်းရသေးပါ_"
 
     # Build optional email line for payment summary
     email_line = f"📧  Email     `{sanitize_code(customer_email)}`\n" if customer_email else ""
@@ -399,7 +399,7 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
         email_line=email_line,
         payment_methods=methods_text,
     )
-    text += f"\n\nOrder ID: `{sanitize_code(order['order_id'])}`"
+    text += f"\n\n🆔 Order ID: `{sanitize_code(order['order_id'])}`"
 
     bot.clear_step_handler_by_chat_id(chat_id)
     sheets.set_user_state(
@@ -439,7 +439,7 @@ def _receive_screenshot(
     order = sheets.get_order(order_id)
     if not order:
         _clear_chat_state(bot, message.chat.id)
-        bot.send_message(message.chat.id, "❌ Order not found. Please start again.", reply_markup=back_to_buy())
+        bot.send_message(message.chat.id, "❌ အော်ဒါ မတွေ့ပါ။ အစမှ ပြန်စပေးပါ။", reply_markup=back_to_buy())
         return
 
     order_status = str(order.get("status", "")).lower()
@@ -448,7 +448,7 @@ def _receive_screenshot(
         send_markdown_safe(
             bot,
             message.chat.id,
-            f"ℹ️ Order `{sanitize_code(order['order_id'])}` is already *{escape_md(order_status)}*.",
+            f"ℹ️ အော်ဒါ `{sanitize_code(order['order_id'])}` သည် *{escape_md(order_status)}* အခြေအနေ ဖြစ်နေပြီးသား ဖြစ်ပါသည်။",
             reply_markup=back_to_buy(),
         )
         return
@@ -510,7 +510,7 @@ def _receive_screenshot(
         )
     except Exception as e:
         print(f"Sheets attach_screenshot error for order {order['order_id']}: {e}")
-        sheets_warning = "⚠️ Note: Google Sheet update failed temporarily."
+        sheets_warning = "⚠️ Google Sheet မှတ်တမ်းတင်ရာတွင် ခေတ္တအမှားရှိနေပါသည်။"
 
     # Notify admin first so an alert is never lost on transient Sheets error or timeout
     _notify_admin_order(
@@ -531,7 +531,7 @@ def _receive_screenshot(
         message.chat.id,
         ORDER_PENDING_MANUAL.format(order_id=sanitize_code(order["order_id"])),
         reply_markup=types.InlineKeyboardMarkup().add(
-            types.InlineKeyboardButton("🏠 Main Menu", callback_data="menu_home")
+            types.InlineKeyboardButton("🏠 ပင်မစာမျက်နှာ", callback_data="menu_home")
         ),
     )
 
@@ -554,39 +554,22 @@ def _notify_admin_order(
     is_document: bool = False,
     sent_at=None,
 ):
-    """Notify admin with the payment screenshot, verification alert, extracted SS details, Drive link, and buttons."""
+    """Notify admin with a concise Myanmar payment alert card, screenshot, Drive link, and buttons."""
     try:
-        customer_email = str(order.get("customer_email", "")).strip()
-        email_line = f"\nEmail    `{sanitize_code(customer_email)}`" if customer_email else ""
         username = getattr(from_user, "username", None) or order.get("username") or "N/A"
         user_id = getattr(from_user, "id", None) or order.get("user_id", "")
 
         verification = ocr.verify_payment_screenshot(order, ocr_data=ocr_data, sent_at=sent_at)
-        banner = "🚨 *SUSPECTED FAKE PAYMENT — CHECK MANUALLY*\n" if verification["is_fake"] else ""
-
-        caption = banner + ORDER_NOTIFICATION.format(
-            order_id=sanitize_code(order["order_id"]),
-            username=escape_md(username),
+        caption = ocr.format_admin_payment_card(
+            order=order,
+            verification=verification,
+            ocr_data=ocr_data,
+            payment_method=payment_method,
+            username=username,
             user_id=user_id,
-            product=escape_md(order.get("product_type", "")),
-            plan_name=escape_md(order.get("plan_name", "")),
-            amount=order.get("amount", 0),
-            method=escape_md(payment_method or "Not selected"),
-            email_line=email_line,
+            drive_url=drive_url,
+            sheets_warning=sheets_warning,
         )
-        if drive_url:
-            caption += f"\nDrive    {drive_url}"
-        if sheets_warning:
-            caption += f"\n{sheets_warning}"
-
-        verify_block = ocr.format_verification_alert(verification)
-        if verify_block:
-            caption += verify_block
-
-        remaining = max(0, 1020 - len(caption))
-        ocr_block = ocr.format_ocr_details(ocr_data, max_caption_remaining=remaining)
-        if ocr_block:
-            caption += ocr_block
 
         send_media_safe(
             bot,

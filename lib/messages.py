@@ -1,177 +1,174 @@
 """
-Message templates — matches original bot's messages.py
+Message templates (Neat Myanmar language + clear English technical terms)
 """
 
-WELCOME_MESSAGE = """✦ *Welcome to Khant's Premium Services*
+WELCOME_MESSAGE = """✦ *Khant's Premium Services မှ ကြိုဆိုပါသည်*
 
-We provide fast, reliable digital tools at competitive prices.
+ယုံကြည်စိတ်ချရပြီး မြန်ဆန်သော Digital Service များကို သင့်တင့်သော ဈေးနှုန်းဖြင့် ဝန်ဆောင်မှုပေးနေပါသည်။
 
-*Available Services*
+*ဝန်ဆောင်မှုများ*
 ━━━━━━━━━━━━━━━━━━━
-🎥  Zoom Pro     Unlimited HD meetings
-🎨  Canva Pro    Full creative toolkit
+🎥  *Zoom Pro*     အချိန်အကန့်အသတ်မရှိ HD အစည်းအဝေး
+🎨  *Canva Pro*    ဒီဇိုင်းဖန်တီးမှု Tool အစုံအလင်
 ━━━━━━━━━━━━━━━━━━━
 
-Select an option below to get started."""
+စတင်ဝယ်ယူရန် အောက်ပါခလုတ်များမှ ရွေးချယ်ပါ။"""
 
-MAIN_MENU_TEXT = "🏠 *Main Menu*\nHow can we help you today?"
+MAIN_MENU_TEXT = "🏠 *ပင်မစာမျက်နှာ*\nမည်သည့်ဝန်ဆောင်မှုကို ရယူလိုပါသလဲ?"
 
-BUY_MENU = "🛒 *Browse Plans*\nSelect a category to view available plans:"
+BUY_MENU = "🛒 *Plan များ ရွေးချယ်ရန်*\nဝယ်ယူလိုသော အမျိုးအစားကို ရွေးချယ်ပါ -"
 
-ZOOM_CATEGORY_TEXT = "🎥 *Zoom Pro Plans*\nChoose a plan for your meetings:"
+ZOOM_CATEGORY_TEXT = "🎥 *Zoom Pro Plan များ*\nမိမိအသုံးပြုလိုသော Plan ကို ရွေးချယ်ပါ -"
 
-CANVA_CATEGORY_TEXT = "🎨 *Canva Pro Plans*\nChoose a plan to unlock the full toolkit:"
+CANVA_CATEGORY_TEXT = "🎨 *Canva Pro Plan များ*\nမိမိအသုံးပြုလိုသော Plan ကို ရွေးချယ်ပါ -"
 
-PAYMENT_INSTRUCTIONS = """💳 *Payment Summary*
+PAYMENT_INSTRUCTIONS = """💳 *ငွေပေးချေမှု အကျဉ်းချုပ်*
 ━━━━━━━━━━━━━━━━━━━
 📦  Plan      {plan_name}
-💰  Amount    {amount}
+💰  ကျသင့်ငွေ   {amount}
 {email_line}━━━━━━━━━━━━━━━━━━━
 
-*Accepted Methods*
+*ငွေလွှဲနိုင်သော နည်းလမ်းများ*
 {payment_methods}
 
-📸 *Next Step*
-Transfer the exact amount and send a screenshot of your payment receipt."""
+📸 *နောက်တစ်ဆင့်*
+ဖော်ပြထားသော ငွေပမာဏအတိအကျ လွှဲပြီး ငွေလွှဲပြေစာ (Screenshot) ပေးပို့ပေးပါ။"""
 
-ORDER_PENDING_MANUAL = """📋 *Order Received*
+ORDER_PENDING_MANUAL = """📋 *အော်ဒါ လက်ခံရရှိပါသည်*
 ━━━━━━━━━━━━━━━━━━━
-Order ID   `{order_id}`
-Status     Under Review
-━━━━━━━━━━━━━━━━━━━
-
-Your payment screenshot has been received and is being reviewed.
-You will be notified once verified.
-
-_Typical review time: a few minutes to 24 hours._"""
-
-ORDER_VERIFIED_VPN = """✅ *Payment Confirmed*
-━━━━━━━━━━━━━━━━━━━
-Order ID   `{order_id}`
-Status     Approved
+🆔 Order ID   `{order_id}`
+📌 အခြေအနေ   စစ်ဆေးနေပါသည်
 ━━━━━━━━━━━━━━━━━━━
 
-🔐 *Your VPN Access Key*
+ငွေလွှဲပြေစာ (Screenshot) ကို လက်ခံရရှိပြီး စစ်ဆေးနေပါသည်။
+အတည်ပြုပြီးသည်နှင့် အကြောင်းကြားပေးပါမည်။
+
+_ပုံမှန်စစ်ဆေးချိန် - မိနစ်အနည်းငယ်မှ ၂၄ နာရီအတွင်း_"""
+
+ORDER_VERIFIED_VPN = """✅ *ငွေပေးချေမှု အတည်ပြုပြီးပါပြီ*
+━━━━━━━━━━━━━━━━━━━
+🆔 Order ID   `{order_id}`
+📌 အခြေအနေ   အတည်ပြုပြီး
+━━━━━━━━━━━━━━━━━━━
+
+🔐 *သင်၏ VPN Access Key*
 `{key}`
 
-📅 Expires: {expiry}
-💾 Data Limit: {data_gb} GB
+📅 သက်တမ်းကုန်: {expiry}
+💾 ဒေတာပမာဏ: {data_gb} GB
 
-_Copy the key above and import it in your VPN app._"""
+_Key ကို Copy ကူးပြီး VPN App ထဲတွင် ထည့်သွင်းအသုံးပြုပါ။_"""
 
-ORDER_VERIFIED_MANUAL = """✅ *Payment Confirmed*
+ORDER_VERIFIED_MANUAL = """✅ *ငွေပေးချေမှု အတည်ပြုပြီးပါပြီ*
 ━━━━━━━━━━━━━━━━━━━
-Order ID   `{order_id}`
-Product    {product}
+🆔 Order ID   `{order_id}`
+📦 ဝန်ဆောင်မှု  {product}
 ━━━━━━━━━━━━━━━━━━━
 
 {delivery_info}
 
-Thank you for your purchase! 🎉"""
+ဝယ်ယူအားပေးမှုအတွက် ကျေးဇူးအထူးတင်ရှိပါသည်! 🎉"""
 
-ORDER_APPROVED_NOTIFICATION = """✅ *Order Approved!*
+ORDER_APPROVED_NOTIFICATION = """✅ *အော်ဒါ အတည်ပြုပြီးပါပြီ!*
 ━━━━━━━━━━━━━━━━━━━
-Order ID   `{order_id}`
-Status     ✅ *Approved*
-━━━━━━━━━━━━━━━━━━━
-
-Your payment has been verified! 🎉
-We are preparing your credentials and will send them to you *shortly*.
-
-_Please wait a moment..._"""
-
-ORDER_DECLINED = """❌ *Payment Not Verified*
-━━━━━━━━━━━━━━━━━━━
-Order   `{order_id}`
-Status  Declined
+🆔 Order ID   `{order_id}`
+📌 အခြေအနေ   ✅ *အတည်ပြုပြီး*
 ━━━━━━━━━━━━━━━━━━━
 
-We were unable to verify your payment.
-Please contact support: {support}"""
+ငွေပေးချေမှု စစ်ဆေးအတည်ပြုပြီးပါပြီ! 🎉
+Account / ဝန်ဆောင်မှု အချက်အလက်ကို *မကြာမီ* ပေးပို့ပေးပါမည်။
 
+_ခဏစောင့်ဆိုင်းပေးပါ..._"""
 
-MY_SUBSCRIPTIONS_HEADER = "📦 *My Subscriptions*"
-
-NO_SUBSCRIPTIONS = """📦 *No Active Subscriptions*
-
-You have no active subscriptions at this time.
-Browse our plans to get started."""
-
-SUPPORT_MESSAGE = """💬 *Support*
+ORDER_DECLINED = """❌ *ငွေပေးချေမှု အတည်မပြုနိုင်ပါ*
+━━━━━━━━━━━━━━━━━━━
+🆔 Order   `{order_id}`
+📌 အခြေအနေ  ငြင်းပယ်ထားသည်
 ━━━━━━━━━━━━━━━━━━━
 
-For assistance, please reach out to our support team:
+သင်၏ ငွေပေးချေမှုကို အတည်မပြုနိုင်ပါ။
+အကူအညီလိုအပ်ပါက {support} သို့ ဆက်သွယ်ပေးပါ။"""
+
+
+MY_SUBSCRIPTIONS_HEADER = "📦 *ကျွန်ုပ်၏ Subscription များ*"
+
+NO_SUBSCRIPTIONS = """📦 *လက်ရှိ Plan မရှိသေးပါ*
+
+လက်ရှိ အသုံးပြုနေသော Subscription မရှိသေးပါ။
+Plan အသစ်များကို ကြည့်ရှုဝယ်ယူနိုင်ပါသည်။"""
+
+SUPPORT_MESSAGE = """💬 *အကူအညီနှင့် ဆက်သွယ်ရန်*
+━━━━━━━━━━━━━━━━━━━
+
+အကူအညီ လိုအပ်ပါက အောက်ပါ Admin / Support ထံ ဆက်သွယ်နိုင်ပါသည် -
 
 👤  {support_username}
 
-We typically respond within a few hours."""
+ပုံမှန်အားဖြင့် နာရီအနည်းငယ်အတွင်း ပြန်လည်ဖြေကြားပေးပါသည်။"""
 
-ADMIN_PANEL = "⚙️ *Control Panel*"
+ADMIN_PANEL = "⚙️ *Admin ထိန်းချုပ်ခန်း*"
 
-ORDER_NOTIFICATION = """🔔 *New Order — Payment Submitted*
+ORDER_NOTIFICATION = """🔔 *အော်ဒါအသစ် — ငွေလွှဲပြီး*
 ━━━━━━━━━━━━━━━━━━━
-Order    `{order_id}`
-User     @{username} (`{user_id}`)
-Product  {product}
-Plan     {plan_name}
-Amount   {amount} MMK
-Method   {method}{email_line}
-━━━━━━━━━━━━━━━━━━━"""
+🆔 Order    `{order_id}`
+👤 ဝယ်သူ   @{username} (`{user_id}`)
+📦 ပစ္စည်း    {product} — {plan_name}
+💰 ပမာဏ   {amount} MMK
+💳 နည်းလမ်း {method}{email_line}"""
 
-EMAIL_REQUEST = """📧 *Email Required*
+EMAIL_REQUEST = """📧 *Email လိုအပ်ပါသည်*
 ━━━━━━━━━━━━━━━━━━━
-Plan: *{plan_name}*
+📦 Plan: *{plan_name}*
 
-This plan requires an email invite.
-Please send your email address:
+ဤ Plan သည် Email ဖြင့် Invite ပေးပို့ရန် လိုအပ်ပါသည်။
+သင်၏ Email လိပ်စာကို ရိုက်ထည့်ပေးပို့ပါ -
 
-_Example: yourname@gmail.com_"""
+_ဥပမာ - yourname@gmail.com_"""
 
-EMAIL_INVALID = "❌ That doesn't look like a valid email. Please try again:"
+EMAIL_INVALID = "❌ Email ပုံစံ မမှန်ကန်ပါ။ ကျေးဇူးပြု၍ ပြန်လည်ရိုက်ထည့်ပေးပါ -"
 
-ERROR_GENERIC = "⚠️ Something went wrong. Please try again or contact support."
-ERROR_RATE_LIMIT = "⏳ Please wait a moment before sending another request."
-ERROR_INVALID_COUPON = "❌ That coupon code is invalid or has expired."
-ERROR_COUPON_CLAIMED = "❌ You have already used this coupon."
+ERROR_GENERIC = "⚠️ အမှားအယွင်း ဖြစ်ပေါ်နေပါသည်။ ထပ်မံကြိုးစားကြည့်ပါ သို့မဟုတ် Support ကို ဆက်သွယ်ပါ။"
+ERROR_RATE_LIMIT = "⏳ ခေတ္တစောင့်ပြီးမှ ထပ်မံတောင်းဆိုပေးပါ။"
+ERROR_INVALID_COUPON = "❌ ဤ Coupon Code သည် မှားယွင်းနေပါသည် သို့မဟုတ် သက်တမ်းကုန်ဆုံးသွားပါပြီ။"
+ERROR_COUPON_CLAIMED = "❌ ဤ Coupon ကို အသုံးပြုပြီးသား ဖြစ်ပါသည်။"
 
-MANUAL_ORDER_CREATED = """📋 *Manual Order Created*
+MANUAL_ORDER_CREATED = """📋 *Manual အော်ဒါ အောင်မြင်စွာ ဖန်တီးပြီးပါပြီ*
 ━━━━━━━━━━━━━━━━━━━
-Order ID      `{order_id}`
-Product       {product}
-Plan          {plan_name}
-Expiry        {expiry}
+🆔 Order ID      `{order_id}`
+📦 ဝန်ဆောင်မှု    {product}
+📄 Plan          {plan_name}
+📅 သက်တမ်းကုန်   {expiry}
 ━━━━━━━━━━━━━━━━━━━
 
-Your subscription has been activated by the admin. ✅"""
+သင်၏ Subscription ကို Admin မှ ဖွင့်ပေးပြီးပါပြီ။ ✅"""
 
-MANUAL_RENEWAL_REMINDER = """🔔 *[ADMIN] Manual Renewal Due*
+MANUAL_RENEWAL_REMINDER = """🔔 *[ADMIN] 42 ရက် သက်တမ်းတိုးရန် သတိပေးချက်*
 ━━━━━━━━━━━━━━━━━━━
-User:       @{username} (`{user_id}`)
-Product:    {product} — {plan_name}
-Sub ID:     `{sub_id}`
-Expiry:     {expiry}
-Days Left:  {days_left}
+👤 ဝယ်သူ:     @{username} (`{user_id}`)
+📦 ပစ္စည်း:     {product} — {plan_name}
+🆔 Sub ID:     `{sub_id}`
+📅 သက်တမ်းကုန်: {expiry}
+⏳ ကျန်ရက်:    {days_left} ရက်
 ━━━━━━━━━━━━━━━━━━━
-⚠️ *Action Required:* Go to the provider and renew this account manually.
-Next auto-reminder in 42 days (or sooner if expiry ≤ 5 days)."""
+⚠️ *လုပ်ဆောင်ရန်:* Provider ဘက်တွင် ဤ Account ကို ကိုယ်တိုင် သက်တမ်းတိုးပေးပါ။"""
 
-SUCCESS_COUPON_CLAIMED = """🎟️ *Coupon Redeemed!*
+SUCCESS_COUPON_CLAIMED = """🎟️ *Coupon အသုံးပြုပြီးပါပြီ!*
 ━━━━━━━━━━━━━━━━━━━
-Product  {product}
-Plan     {plan_name}
-Expires  {expiry_date}
+📦 ဝန်ဆောင်မှု  {product}
+📄 Plan         {plan_name}
+📅 သက်တမ်းကုန် {expiry_date}
 ━━━━━━━━━━━━━━━━━━━
 
-Your subscription has been activated! ✅"""
+သင်၏ Subscription ကို စတင်အသုံးပြုနိုင်ပါပြီ! ✅"""
 
-EXPIRY_REMINDER = """⏰ *Subscription Expiry Reminder*
+EXPIRY_REMINDER = """⏰ *Subscription သက်တမ်းသတိပေးချက်*
 
-Your *{product}* subscription expires in *{days} days*!
+သင်၏ *{product}* ဝန်ဆောင်မှုသည် နောက် *{days} ရက်* အတွင်း သက်တမ်းကုန်ဆုံးပါမည်!
 
-💡 Renewing now will extend your current plan — you won't lose any days!"""
+💡 ယခုပင် သက်တမ်းတိုးထားပါက ကျန်ရှိသော ရက်များ ဆုံးရှုံးမည်မဟုတ်ဘဲ ဆက်လက်ပေါင်းထည့်ပေးပါမည်။"""
 
-EXPIRY_REMINDER_0 = """⚠️ *Subscription Expired*
+EXPIRY_REMINDER_0 = """⚠️ *Subscription သက်တမ်းကုန်ဆုံးပါပြီ*
 
-Your *{product}* subscription has expired today.
+သင်၏ *{product}* ဝန်ဆောင်မှုသည် ယနေ့ သက်တမ်းကုန်ဆုံးသွားပါပြီ။
 
-Renew now to continue your service."""
+ဝန်ဆောင်မှု ဆက်လက်အသုံးပြုနိုင်ရန် သက်တမ်းတိုးဝယ်ယူနိုင်ပါသည်။"""

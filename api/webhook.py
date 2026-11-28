@@ -41,7 +41,7 @@ def get_bot() -> telebot.TeleBot:
             sub_id = call.data.replace("admin_stop_renewal_", "")
             from lib import sheets
             sheets.deactivate_manual_renewal(sub_id)
-            _bot.answer_callback_query(call.id, f"Reminders stopped for {sub_id}.")
+            _bot.answer_callback_query(call.id, f"{sub_id} အတွက် သတိပေးချက် ပိတ်ပြီးပါပြီ။")
             try:
                 _bot.edit_message_reply_markup(
                     chat_id=call.message.chat.id,

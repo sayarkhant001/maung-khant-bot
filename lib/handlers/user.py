@@ -28,7 +28,7 @@ def register(bot: telebot.TeleBot):
             )
             db_user = sheets.get_user(user.id)
             if db_user and str(db_user.get("is_blocked", "")).upper() == "TRUE":
-                bot.send_message(message.chat.id, "🚫 Your account has been suspended. Contact support.")
+                bot.send_message(message.chat.id, "🚫 သင်၏ Account ကို ပိတ်ထားပါသည်။ Support ကို ဆက်သွယ်ပေးပါ။")
                 return
         except Exception as e:
             pass  # Non-critical — still show welcome
@@ -62,7 +62,7 @@ def register(bot: telebot.TeleBot):
         try:
             subs = sheets.get_user_subscriptions(call.from_user.id)
         except Exception:
-            bot.answer_callback_query(call.id, "Error loading subscriptions.", show_alert=True)
+            bot.answer_callback_query(call.id, "Subscription စာရင်း ခေါ်ယူရာတွင် အမှားရှိနေပါသည်။", show_alert=True)
             return
 
         if not subs:
@@ -82,8 +82,8 @@ def register(bot: telebot.TeleBot):
 
         markup = types.InlineKeyboardMarkup()
         markup.add(
-            types.InlineKeyboardButton("🔄 Renew", callback_data="menu_buy"),
-            types.InlineKeyboardButton("🏠 Menu", callback_data="menu_home"),
+            types.InlineKeyboardButton("🔄 သက်တမ်းတိုးမည်", callback_data="menu_buy"),
+            types.InlineKeyboardButton("🏠 ပင်မစာမျက်နှာ", callback_data="menu_home"),
         )
         edit_markdown_safe(
             bot,

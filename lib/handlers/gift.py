@@ -26,7 +26,7 @@ def process_coupon_message(bot: telebot.TeleBot, message: types.Message):
     if not code:
         bot.send_message(
             message.chat.id,
-            "❌ Please send a valid coupon code.",
+            "❌ မှန်ကန်သော Coupon Code ကို ပေးပို့ပေးပါ။",
             reply_markup=back_to_main(),
         )
         return
@@ -121,8 +121,8 @@ def process_coupon_message(bot: telebot.TeleBot, message: types.Message):
         send_markdown_safe(
             bot,
             config.ADMIN_ID,
-            f"🎟️ Coupon `{sanitize_code(code)}` used by @{uname}\n"
-            f"Product: {escape_md(product_type)} · {escape_md(plan_name)} · {days} days",
+            f"🎟️ Coupon `{sanitize_code(code)}` ကို @{uname} မှ အသုံးပြုသွားပါသည်\n"
+            f"📦 {escape_md(product_type)} · {escape_md(plan_name)} · {days} ရက်",
         )
     except Exception:
         pass
@@ -139,10 +139,10 @@ def register(bot: telebot.TeleBot):
         except Exception:
             pass
         markup = types.InlineKeyboardMarkup()
-        markup.add(types.InlineKeyboardButton("🏠 Main Menu", callback_data="menu_home"))
+        markup.add(types.InlineKeyboardButton("🏠 ပင်မစာမျက်နှာ", callback_data="menu_home"))
 
         bot.edit_message_text(
-            "🎟️ *Redeem Coupon*\n\nSend your coupon code:",
+            "🎟️ *Coupon အသုံးပြုရန်*\n\nသင်၏ Coupon Code ကို ရိုက်ထည့်ပေးပို့ပါ -",
             chat_id=call.message.chat.id,
             message_id=call.message.message_id,
             parse_mode="Markdown",

@@ -583,12 +583,20 @@ def verify_payment_screenshot(
     - If SS transaction time > SS sending time (MMT) -> fake
     - If either field cannot be read/verified -> admin must check manually
     """
-    src = ocr_data or order or {}
+    is_order_dict = (ocr_data is None) or (ocr_data is order) or ("order_id" in ocr_data)
+    if is_order_dict:
+        src = order or {}
+        ss_amt_raw = src.get("ss_amount")
+        ss_time_raw = src.get("ss_tx_time")
+    else:
+        ss_amt_raw = ocr_data.get("amount") or ocr_data.get("ss_amount")
+        ss_time_raw = ocr_data.get("transaction_time") or ocr_data.get("ss_tx_time")
+
     order_amt = parse_ocr_amount(order.get("amount"))
     if order_amt is not None and order_amt <= 0:
         order_amt = None
 
-    ss_amt = parse_ocr_amount(src.get("amount") or src.get("ss_amount"))
+    ss_amt = parse_ocr_amount(ss_amt_raw)
     if ss_amt is not None and ss_amt <= 0:
         ss_amt = None
 
@@ -601,7 +609,7 @@ def verify_payment_screenshot(
     else:
         amount_status = "match"
 
-    ss_dt = parse_ocr_datetime(src.get("transaction_time") or src.get("ss_tx_time"))
+    ss_dt = parse_ocr_datetime(ss_time_raw)
     sent_raw = sent_at if sent_at not in (None, "") else (order.get("ss_sent_at") or "")
     sent_dt = parse_sent_datetime(sent_raw)
 
@@ -658,7 +666,7 @@ def verify_payment_screenshot(
 
 
 def format_verification_alert(verification: Optional[Dict[str, Any]]) -> str:
-    """Format the auto-check verdict and details for Telegram Markdown admin alerts."""
+    """Format the auto-check verdict concisely in Myanmar for Telegram admin alerts."""
     if not verification:
         return ""
 
@@ -670,36 +678,113 @@ def format_verification_alert(verification: Optional[Dict[str, Any]]) -> str:
 
     order_str = _fmt_mmk(order_amt) if order_amt is not None else "N/A"
     ss_str = _fmt_mmk(ss_amt) if ss_amt is not None else "N/A"
-    ss_disp = ss_dt.strftime("%Y-%m-%d %H:%M:%S") if ss_dt else "N/A"
-    sent_disp = sent_dt.strftime("%Y-%m-%d %H:%M:%S") if sent_dt else "N/A"
+    ss_disp = ss_dt.strftime("%d %b %H:%M:%S") if ss_dt else "N/A"
+    sent_disp = sent_dt.strftime("%d %b %H:%M:%S") if sent_dt else "N/A"
 
-    lines: List[str] = [""]
-    if verdict == "FAKE":
-        lines.append("🚨 *PAYMENT ALERT: FAKE / MISMATCH — CHECK MANUALLY*")
-    elif verdict == "MANUAL_CHECK":
-        lines.append("⚠️ *PAYMENT ALERT: MANUAL CHECK NEEDED*")
-    else:
-        lines.append("✅ *Auto-Verification Passed*")
+    lines: List[str] = ["━━━━━━━━━━━━━━━"]
 
     amt_st = verification.get("amount_status")
     if amt_st == "match":
-        lines.append(f"✅ Amount: Match ({escape_md(order_str)})")
+        lines.append(f"✅ *ငွေပမာဏ မှန်:* `{sanitize_code(order_str)}`")
     elif amt_st == "mismatch":
-        lines.append(f"❌ Amount: MISMATCH (Order {escape_md(order_str)} vs SS {escape_md(ss_str)})")
+        lines.append(f"❌ *ငွေပမာဏ မတူပါ:* မှာ `{sanitize_code(order_str)}` ≠ SS `{sanitize_code(ss_str)}`")
     else:
-        lines.append(f"⚠️ Amount: Unread on SS (Order {escape_md(order_str)})")
+        lines.append(f"⚠️ *ငွေပမာဏ ဖတ်မရ:* မှာ `{sanitize_code(order_str)}` (SS စစ်ပါ)")
 
     time_st = verification.get("time_status")
     if time_st == "ok":
-        lines.append(f"✅ Time: OK (SS {escape_md(ss_disp)} <= Sent {escape_md(sent_disp)} MMT)")
+        lines.append(f"✅ *အချိန် မှန်ကန်:* `{sanitize_code(ss_disp)}` ≤ ပို့ `{sanitize_code(sent_disp)}`")
     elif time_st == "future":
-        lines.append(f"❌ Time: SS LATER than Sent ({escape_md(ss_disp)} > {escape_md(sent_disp)} MMT)")
+        lines.append(f"❌ *အချိန် နောက်ကျ (အတု):* SS `{sanitize_code(ss_disp)}` > ပို့ `{sanitize_code(sent_disp)}`")
     elif time_st == "unreadable":
-        lines.append(f"⚠️ Time: Unread on SS (Sent {escape_md(sent_disp)} MMT)")
+        lines.append(f"⚠️ *SS အချိန် ဖတ်မရ:* ပို့ချိန် `{sanitize_code(sent_disp)}` (SS စစ်ပါ)")
     else:
-        lines.append(f"⚠️ Time: Sent time unavailable (SS {escape_md(ss_disp)} MMT)")
+        lines.append(f"⚠️ *ပို့ချိန် မရှိပါ:* SS `{sanitize_code(ss_disp)}` (SS စစ်ပါ)")
 
-    if verification.get("needs_manual_check"):
-        lines.append("👉 _Admin action: Check screenshot manually before approving!_")
+    if verdict == "MANUAL_CHECK":
+        lines.append("👉 _Admin မှ ကိုယ်တိုင်စစ်ဆေးပြီးမှ အတည်ပြုပါ_")
 
+    lines.append("━━━━━━━━━━━━━━━")
     return "\n".join(lines)
+
+
+def format_admin_payment_card(
+    order: Dict[str, Any],
+    verification: Dict[str, Any],
+    ocr_data: Optional[Dict[str, Any]] = None,
+    payment_method: str = "",
+    username: str = "",
+    user_id: Any = "",
+    drive_url: str = "",
+    sheets_warning: str = "",
+    status_line: str = "",
+) -> str:
+    """
+    Build a concise, easy-to-scan Myanmar admin payment notification showing only key info.
+    Automatically omits noisy raw OCR footer text unless a key field failed to parse.
+    """
+    verdict = verification.get("verdict", "MANUAL_CHECK")
+    if verdict == "FAKE":
+        header = (
+            "🚨 *သတိပေးချက် — ပြေစာအတု ဖြစ်နိုင်သည်*\n"
+            "_Admin မှ ကိုယ်တိုင် သေချာစစ်ဆေးပြီးမှ အတည်ပြုပါ_"
+        )
+    elif verdict == "MANUAL_CHECK":
+        header = (
+            "⚠️ *သတိပေးချက် — ကိုယ်တိုင်စစ်ဆေးပါ*\n"
+            "_ပြေစာအချက်အလက် အချို့ ဖတ်မရပါ_"
+        )
+    else:
+        header = (
+            "🔔 *အော်ဒါအသစ် — ငွေလွှဲပြီး*\n"
+            "✅ *စစ်ဆေးပြီး (ပမာဏ/အချိန် မှန်ကန်)*"
+        )
+
+    oid = sanitize_code(order.get("order_id", ""))
+    product = escape_md(order.get("product_type", ""))
+    plan_name = escape_md(order.get("plan_name", ""))
+    uname = escape_md(username or order.get("username") or "N/A")
+    uid = user_id or order.get("user_id", "")
+    email = str(order.get("customer_email", "")).strip()
+
+    is_order_dict = (ocr_data is None) or (ocr_data is order) or ("order_id" in ocr_data)
+    src = (order or {}) if is_order_dict else (ocr_data or {})
+    ss_method = str(src.get("ss_method") if is_order_dict else (src.get("payment_method") or src.get("ss_method") or "")).strip()
+    display_method = payment_method or ss_method or order.get("payment_method") or "မရွေးရသေး"
+    tx_no = str(src.get("ss_tx_no") if is_order_dict else (src.get("transaction_no") or src.get("ss_tx_no") or "")).strip()
+
+    lines: List[str] = [
+        header,
+        "",
+        f"🆔 `{oid}` · *{product}* ({plan_name})",
+        f"👤 @{uname} (`{uid}`)",
+    ]
+    if email:
+        lines.append(f"📧 Email: `{sanitize_code(email)}`")
+    lines.append(f"💳 နည်းလမ်း: {escape_md(display_method)}")
+    if status_line:
+        lines.append(f"📌 အခြေအနေ: {escape_md(status_line)}")
+
+    lines.append(format_verification_alert(verification))
+
+    if tx_no:
+        lines.append(f"🧾 Tran No: `{sanitize_code(tx_no)}`")
+    if drive_url:
+        lines.append(f"🔗 Drive: {drive_url}")
+    if sheets_warning:
+        lines.append(sheets_warning)
+
+    card = "\n".join(lines)
+
+    # Show raw OCR snippet ONLY when auto-check needed manual help (e.g. unread amount/time or missing Tran No)
+    raw_text = str(src.get("raw_text") or src.get("ss_text") or "").strip()
+    if raw_text and (verification.get("verdict") == "MANUAL_CHECK" or not tx_no):
+        overhead = len(card) + len("\n📄 SS Text:\n```\n\n```")
+        avail = max(0, 1015 - overhead)
+        if avail >= 30:
+            clean_txt = sanitize_code(raw_text)
+            if len(clean_txt) > avail:
+                clean_txt = clean_txt[: max(0, avail - 3)] + "..."
+            card += f"\n📄 SS Text:\n```\n{clean_txt}\n```"
+
+    return card[:1020]

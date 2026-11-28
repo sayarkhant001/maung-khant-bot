@@ -131,13 +131,13 @@ def run_cron() -> dict:
             markup = telebot.types.InlineKeyboardMarkup()
             markup.add(
                 telebot.types.InlineKeyboardButton(
-                    "✅ Mark as Renewed",
+                    "✅ သက်တမ်းတိုးပြီး မှတ်မည်",
                     callback_data=f"admin_renewed_{sub_id}"
                 )
             )
             markup.add(
                 telebot.types.InlineKeyboardButton(
-                    "🔕 Stop Reminders",
+                    "🔕 သတိပေးချက် ပိတ်မည်",
                     callback_data=f"admin_stop_renewal_{sub_id}"
                 )
             )
