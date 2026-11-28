@@ -39,7 +39,8 @@ SHEET_SCHEMAS = {
         "id", "user_id", "chat_id", "username", "product_type", "plan_name",
         "expiry_date", "status", "key_or_link", "email",
         "data_limit_gb", "data_used_gb", "reminder_3day_sent",
-        "reminder_1day_sent", "reminder_0day_sent", "created_at"
+        "reminder_1day_sent", "reminder_0day_sent", "created_at",
+        "reminder_2day_sent"
     ],
     "coupons": [
         "code", "product_type", "plan_name", "days", "discount_pct",

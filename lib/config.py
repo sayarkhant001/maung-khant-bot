@@ -21,5 +21,5 @@ VPN_ORDER_EXPIRY_HOURS = int(os.getenv("VPN_ORDER_EXPIRY_HOURS", "24"))
 MANUAL_ORDER_EXPIRY_HOURS = int(os.getenv("MANUAL_ORDER_EXPIRY_HOURS", "72"))
 
 # Reminder thresholds (days remaining)
-VPN_TIME_REMINDERS = [5, 3, 1, 0]
+VPN_TIME_REMINDERS = [3, 2, 1, 0]
 VPN_GB_REMINDERS = [75, 85, 95, 100]  # percentage thresholds

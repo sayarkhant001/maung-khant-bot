@@ -95,6 +95,7 @@ def process_coupon_message(bot: telebot.TeleBot, message: types.Message):
         plan_name=plan_name,
         days=days,
         username=message.from_user.username or "",
+        extend_existing=True,
     )
 
     # Mark coupon as used

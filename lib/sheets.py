@@ -83,7 +83,8 @@ SHEET_SCHEMAS = {
         "id", "user_id", "chat_id", "username", "product_type", "plan_name",
         "expiry_date", "status", "key_or_link", "email",
         "data_limit_gb", "data_used_gb", "reminder_3day_sent",
-        "reminder_1day_sent", "reminder_0day_sent", "created_at"
+        "reminder_1day_sent", "reminder_0day_sent", "created_at",
+        "reminder_2day_sent"
     ],
     "coupons": [
         "code", "product_type", "plan_name", "days", "discount_pct",
@@ -450,13 +451,13 @@ def create_order(user_id: int, chat_id: int, username: str,
         order_id = _next_order_id(ws, headers)
         now = _now()
 
-        # Expiry based on product
+        # Expiry based on product (72h = 3 days for Zoom & Canva plans)
         from lib.config import VPN_ORDER_EXPIRY_HOURS, MANUAL_ORDER_EXPIRY_HOURS
         if product_type.upper() == "VPN":
             hours = VPN_ORDER_EXPIRY_HOURS
         else:
             hours = MANUAL_ORDER_EXPIRY_HOURS
-        expires_at = (datetime.utcnow() + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+        expires_at = (_corrected_utcnow() + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
 
         row = {h: "" for h in headers}
         row.update({
@@ -500,7 +501,7 @@ def get_pending_orders() -> List[Dict]:
 def get_latest_pending_order(user_id: int) -> Optional[Dict]:
     """Return the user's most recent unsubmitted, unexpired pending order."""
     records = _orders_to_dicts()
-    now = datetime.utcnow()
+    now = _corrected_utcnow()
     for r in reversed(records):
         if str(r.get("user_id")) != str(user_id):
             continue
@@ -510,11 +511,9 @@ def get_latest_pending_order(user_id: int) -> Optional[Dict]:
             continue
         exp_str = str(r.get("expires_at", "")).strip()
         if exp_str:
-            try:
-                if now > datetime.strptime(exp_str[:19], "%Y-%m-%d %H:%M:%S"):
-                    continue
-            except Exception:
-                pass
+            exp_dt = parse_sheet_datetime(exp_str)
+            if exp_dt and now > exp_dt:
+                continue
         return r
     return None
 
@@ -575,21 +574,17 @@ def decline_order(order_id: str, admin_note: str = ""):
 
 
 def expire_old_orders():
-    """Mark unsubmitted orders as expired."""
+    """Mark unsubmitted orders older than their expiry window (3 days for Zoom/Canva) as expired."""
     records = _orders_to_dicts()
-    now = datetime.utcnow()
+    now = _corrected_utcnow()
     for r in records:
-        if r.get("status") != "pending":
+        if str(r.get("status", "")).lower() != "pending":
             continue
-        expires_at_str = r.get("expires_at", "")
-        if not expires_at_str:
+        if r.get("screenshot_file_id"):
             continue
-        try:
-            exp = datetime.strptime(str(expires_at_str), "%Y-%m-%d %H:%M:%S")
-            if now > exp:
-                update_order(r["order_id"], status="expired")
-        except Exception:
-            pass
+        exp_dt = parse_sheet_datetime(r.get("expires_at", ""))
+        if exp_dt is not None and now > exp_dt:
+            update_order(r["order_id"], row_idx=r.get("_row_idx"), status="expired")
 
 
 # ─── Subscriptions ────────────────────────────────────────────────────────────
@@ -615,15 +610,57 @@ def _next_sub_id(ws: gspread.Worksheet, headers: List[str]) -> str:
     return f"SUB-{max_num + 1:04d}"
 
 
+def _same_sub_target(r: Dict[str, Any], user_id: int, product_type: str, email: str = "") -> bool:
+    if str(r.get("user_id")) != str(user_id):
+        return False
+    if str(r.get("product_type", "")).upper() != product_type.upper():
+        return False
+    r_email = str(r.get("email", "")).strip().lower()
+    n_email = str(email or "").strip().lower()
+    return (not r_email) or (not n_email) or (r_email == n_email)
+
+
 def create_subscription(user_id: int, chat_id: int, product_type: str,
                         plan_name: str, days: int, key_or_link: str = "",
                         email: str = "", data_limit_gb: int = 0,
-                        order_id: str = "", username: str = "") -> Dict:
+                        order_id: str = "", username: str = "",
+                        extend_existing: bool = False) -> Dict:
     ws = get_sheet("subscriptions")
     headers = SHEET_SCHEMAS["subscriptions"]
-    sub_id = _next_sub_id(ws, headers)
+    records = _sheet_to_dicts(ws)
+    max_num = max(
+        (num for r in records if (num := _parse_seq_sub_num(r.get("id"))) is not None),
+        default=0,
+    )
+    sub_id = f"SUB-{max_num + 1:04d}"
+
     now = now_mmt()
-    expiry = (now + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    today_d = now.date()
+    added_remaining = 0
+
+    if extend_existing:
+        active_matches = []
+        for idx, r in enumerate(records):
+            if str(r.get("status", "")).lower() != "active":
+                continue
+            if not _same_sub_target(r, user_id, product_type, email):
+                continue
+            exp_d = parse_sheet_date(r.get("expiry_date"))
+            if exp_d is not None:
+                rem = (exp_d - today_d).days
+                active_matches.append((idx + 2, r.get("id", ""), max(0, rem)))
+        if active_matches:
+            added_remaining = max(rem for _, _, rem in active_matches)
+            for m_row_idx, m_sub_id, _ in active_matches:
+                _update_row_fields(ws, m_row_idx, headers, {"status": "renewed"})
+                if m_sub_id:
+                    try:
+                        deactivate_manual_renewal(str(m_sub_id))
+                    except Exception:
+                        pass
+
+    total_days = int(days) + added_remaining
+    expiry = (now + timedelta(days=total_days)).strftime("%Y-%m-%d %H:%M:%S")
 
     row = {h: "" for h in headers}
     row.update({
@@ -640,6 +677,7 @@ def create_subscription(user_id: int, chat_id: int, product_type: str,
         "data_limit_gb": data_limit_gb,
         "data_used_gb": 0,
         "reminder_3day_sent": "FALSE",
+        "reminder_2day_sent": "FALSE",
         "reminder_1day_sent": "FALSE",
         "reminder_0day_sent": "FALSE",
         "created_at": now.strftime("%Y-%m-%d %H:%M:%S"),
@@ -650,6 +688,7 @@ def create_subscription(user_id: int, chat_id: int, product_type: str,
     if order_id:
         update_order(order_id, subscription_id=sub_id, status="completed")
 
+    row["_added_remaining_days"] = added_remaining
     return row
 
 
@@ -1103,6 +1142,7 @@ def update_manual_renewal_expiry(sub_id: str, new_expiry: str):
         expiry_date=new_expiry,
         status="active",
         reminder_3day_sent="FALSE",
+        reminder_2day_sent="FALSE",
         reminder_1day_sent="FALSE",
         reminder_0day_sent="FALSE",
     )
@@ -1160,6 +1200,7 @@ def bulk_import_subscriptions(rows: List[Dict]):
             "data_limit_gb": s.get("data_limit_gb", 0),
             "data_used_gb": s.get("data_used_gb", 0),
             "reminder_3day_sent": "FALSE",
+            "reminder_2day_sent": "FALSE",
             "reminder_1day_sent": "FALSE",
             "reminder_0day_sent": "FALSE",
             "created_at": s.get("created_at", _now()),

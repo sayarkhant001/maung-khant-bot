@@ -34,7 +34,7 @@ def deliver_product_for_order(bot: telebot.TeleBot, message: types.Message, orde
     product_type = order.get("product_type", "")
     plan_name = order.get("plan_name", "")
 
-    # Create subscription with actual plan duration
+    # Create subscription calculated from Admin confirmation time (+ remaining days if renewing)
     plan_days = sheets.get_plan_days(product_type, plan_name, default=30)
     sub = sheets.create_subscription(
         user_id=int(order["user_id"]),
@@ -43,16 +43,21 @@ def deliver_product_for_order(bot: telebot.TeleBot, message: types.Message, orde
         plan_name=plan_name,
         days=plan_days,
         key_or_link=delivery_info[:500],
+        email=order.get("customer_email", ""),
         order_id=order["order_id"],
         username=order.get("username", ""),
+        extend_existing=True,
     )
 
+    added_rem = int(sub.get("_added_remaining_days", 0) or 0)
     from lib.messages import ORDER_VERIFIED_MANUAL
     user_msg = ORDER_VERIFIED_MANUAL.format(
         order_id=order["order_id"],
         product=f"{escape_md(product_type)} — {escape_md(plan_name)}",
         delivery_info=delivery_info,
     )
+    if added_rem > 0:
+        user_msg += f"\n\n🎁 _လက်ကျန် +{added_rem} ရက်ကို သက်တမ်းအသစ်တွင် ဆက်လက်ပေါင်းထည့်ပေးပြီးပါပြီ (ကုန်ဆုံးရက် - {str(sub.get('expiry_date', ''))[:10]})။_"
 
     try:
         send_markdown_safe(bot, user_chat_id, user_msg)
@@ -82,9 +87,10 @@ def deliver_product_for_order(bot: telebot.TeleBot, message: types.Message, orde
         except Exception as _re:
             print(f"Receipt generation error: {_re}")
 
+        rem_note = f"\n➕ လက်ကျန်ပေါင်းရက်: +{added_rem} ရက်" if added_rem > 0 else ""
         bot.send_message(
             message.chat.id,
-            f"✅ ပစ္စည်းအချက်အလက်နှင့် Receipt ကို ဝယ်သူထံ ပေးပို့ပြီးပါပြီ။\n🆔 Order ID: `{order['order_id']}`\n🔑 Subscription: `{sub['id']}`",
+            f"✅ ပစ္စည်းအချက်အလက်နှင့် Receipt ကို ဝယ်သူထံ ပေးပို့ပြီးပါပြီ။\n🆔 Order ID: `{order['order_id']}`\n🔑 Subscription: `{sub['id']}`{rem_note}",
             parse_mode="Markdown",
         )
     except Exception as e:
