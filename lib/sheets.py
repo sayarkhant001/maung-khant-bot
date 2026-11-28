@@ -182,11 +182,25 @@ def get_sheet(name: str) -> gspread.Worksheet:
 _order_id_lock = threading.Lock()
 
 
+def _parse_seq_order_num(val: Any) -> Optional[int]:
+    """Return sequential integer for ORD-0001..ORD-999999 (or bare digits), ignoring 8-char legacy hex IDs."""
+    s = str(val).strip().upper() if val is not None else ""
+    if s.startswith("ORD-"):
+        suffix = s[4:]
+        if suffix.isascii() and suffix.isdigit() and len(suffix) <= 6:
+            return int(suffix)
+        return None
+    if s.isascii() and s.isdigit() and len(s) <= 6:
+        return int(s)
+    return None
+
+
 def _normalize_order_id(val: Any) -> str:
-    """Preserve 4-digit zero-padded order IDs even if Sheets/gspread parsed them as ints."""
+    """Normalize sequential order IDs to ORD-0001 while preserving legacy ORD-XXXXXXXX IDs."""
     s = str(val).strip() if val is not None else ""
-    if s.isascii() and s.isdigit():
-        return s.zfill(4)
+    seq = _parse_seq_order_num(s)
+    if seq is not None:
+        return f"ORD-{seq:04d}"
     return s
 
 
@@ -354,18 +368,17 @@ def get_plan_days(product_type: str, plan_name: str, default: int = 30) -> int:
 # ─── Orders ───────────────────────────────────────────────────────────────────
 
 def _next_order_id(ws: gspread.Worksheet, headers: List[str]) -> str:
-    """Generate the next sequential 4-digit zero-padded order ID (0001, 0002, ...)."""
+    """Generate the next sequential order ID (ORD-0001, ORD-0002, ...)."""
     col_idx = headers.index("order_id") + 1
     col_values = ws.col_values(col_idx)
     max_sheet_num = max(
-        (int(str(v).strip()) for v in col_values[1:]
-         if str(v).strip().isascii() and str(v).strip().isdigit()),
+        (num for v in col_values[1:] if (num := _parse_seq_order_num(v)) is not None),
         default=0,
     )
     cfg_raw = str(get_config("last_order_number", "0")).strip()
     cfg_num = int(cfg_raw) if (cfg_raw.isascii() and cfg_raw.isdigit()) else 0
     next_num = max(max_sheet_num, cfg_num) + 1
-    return f"{next_num:04d}"
+    return f"ORD-{next_num:04d}"
 
 
 def create_order(user_id: int, chat_id: int, username: str,
@@ -401,7 +414,9 @@ def create_order(user_id: int, chat_id: int, username: str,
             "expires_at": expires_at,
         })
         ws.append_row([row[h] for h in headers], value_input_option="RAW")
-        set_config("last_order_number", str(int(order_id)))
+        seq = _parse_seq_order_num(order_id)
+        if seq is not None:
+            set_config("last_order_number", str(seq))
         return row
 
 
