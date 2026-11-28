@@ -594,13 +594,34 @@ def expire_old_orders():
 
 # ─── Subscriptions ────────────────────────────────────────────────────────────
 
+def _parse_seq_sub_num(val: Any) -> Optional[int]:
+    """Return sequential integer for SUB-0001..SUB-999999, ignoring legacy hex/integer IDs."""
+    s = str(val).strip().upper() if val is not None else ""
+    if s.startswith("SUB-"):
+        suffix = s[4:]
+        if suffix.isascii() and suffix.isdigit() and len(suffix) <= 6:
+            return int(suffix)
+    return None
+
+
+def _next_sub_id(ws: gspread.Worksheet, headers: List[str]) -> str:
+    """Generate the next sequential subscription ID (SUB-0001, SUB-0002, ...)."""
+    col_idx = headers.index("id") + 1
+    col_values = ws.col_values(col_idx)
+    max_num = max(
+        (num for v in col_values[1:] if (num := _parse_seq_sub_num(v)) is not None),
+        default=0,
+    )
+    return f"SUB-{max_num + 1:04d}"
+
+
 def create_subscription(user_id: int, chat_id: int, product_type: str,
                         plan_name: str, days: int, key_or_link: str = "",
                         email: str = "", data_limit_gb: int = 0,
                         order_id: str = "", username: str = "") -> Dict:
     ws = get_sheet("subscriptions")
     headers = SHEET_SCHEMAS["subscriptions"]
-    sub_id = "SUB-" + _gen_id()
+    sub_id = _next_sub_id(ws, headers)
     now = now_mmt()
     expiry = (now + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -963,6 +984,7 @@ def create_manual_subscription(user_id: int, chat_id: int, username: str,
         amount=0,  # Manual — no charge recorded
     )
     update_order(order["order_id"], status="manual", subscription_id=sub["id"])
+    sub["order_id"] = order["order_id"]
 
     # If this is a long plan needing 41/42-day manual renewal, register it
     if needs_manual_renewal:

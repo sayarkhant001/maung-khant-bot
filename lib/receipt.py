@@ -180,7 +180,7 @@ def generate_receipt(
         ("gap",   10),
         ("reg",   "DATE",       date_s,          GRAY, INK),
         ("reg",   "TIME",       time_s,          GRAY, INK),
-        ("reg",   "RECEIPT #",  order_id,        GRAY, INK),
+        ("reg",   "ORDER ID",   order_id,        GRAY, INK),
     ]
     if customer:
         rows.append(("head", "CUSTOMER", customer, GRAY, INK))

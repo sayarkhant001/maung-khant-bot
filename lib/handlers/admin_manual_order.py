@@ -173,12 +173,13 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
             return
 
         expiry = str(sub.get("expiry_date", ""))[:10]
+        order_id_ref = sub.get("order_id") or sub["id"]
         renewal_note = "\n🔁 *42 ရက် သက်တမ်းတိုး သတိပေးချက် ဖွင့်ပြီးပါပြီ။*" if needs_renewal else ""
 
         bot.send_message(
             message.chat.id,
             f"✅ Manual Subscription ဖန်တီးပြီးပါပြီ!\n"
-            f"🆔 Sub ID: `{sub['id']}`\n📅 သက်တမ်းကုန်: {expiry}{renewal_note}",
+            f"🆔 Order ID: `{order_id_ref}`\n🔑 Sub ID: `{sub['id']}`\n📅 သက်တမ်းကုန်: {expiry}{renewal_note}",
             parse_mode="Markdown",
             reply_markup=types.ReplyKeyboardRemove(),
         )
@@ -186,7 +187,7 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
         try:
             delivery_text = s.get("key_or_link", "")
             customer_msg = MANUAL_ORDER_CREATED.format(
-                order_id=sub["id"],
+                order_id=order_id_ref,
                 product=escape_md(s["product_type"]),
                 plan_name=escape_md(s["plan_name"]),
                 expiry=expiry,
@@ -203,7 +204,7 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
                     start_str = start_str.strftime("%Y-%m-%d")
                 start_str = str(start_str)[:10]
                 receipt_png = generate_receipt(
-                    order_id=sub["id"],
+                    order_id=order_id_ref,
                     product=s["product_type"],
                     plan_name=s["plan_name"],
                     start_date=start_str,

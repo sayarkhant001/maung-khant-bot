@@ -64,7 +64,7 @@ def deliver_product_for_order(bot: telebot.TeleBot, message: types.Message, orde
             start_str = sub.get("created_at", "")[:10]
             expiry_str = sub.get("expiry_date", "")[:10]
             receipt_png = generate_receipt(
-                order_id=sub["id"],
+                order_id=order["order_id"],
                 product=product_type,
                 plan_name=plan_name,
                 start_date=start_str,
@@ -84,7 +84,7 @@ def deliver_product_for_order(bot: telebot.TeleBot, message: types.Message, orde
 
         bot.send_message(
             message.chat.id,
-            f"✅ ပစ္စည်းအချက်အလက်နှင့် Receipt ကို ဝယ်သူထံ ပေးပို့ပြီးပါပြီ။\n🆔 Subscription: `{sub['id']}`",
+            f"✅ ပစ္စည်းအချက်အလက်နှင့် Receipt ကို ဝယ်သူထံ ပေးပို့ပြီးပါပြီ။\n🆔 Order ID: `{order['order_id']}`\n🔑 Subscription: `{sub['id']}`",
             parse_mode="Markdown",
         )
     except Exception as e:
