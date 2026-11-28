@@ -18,11 +18,16 @@ from lib.bot_helpers import (
     buy_menu_keyboard, zoom_plans_keyboard, canva_plans_keyboard,
     payment_methods_keyboard, back_to_buy, format_payment_methods,
     admin_order_keyboard, escape_md, sanitize_code,
-    send_markdown_safe, send_media_safe,
+    send_markdown_safe, send_media_safe, edit_markdown_safe,
 )
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+
+
+def _parse_price(val) -> int:
+    s = str(val or "0").replace(",", "").strip()
+    return int(float(s or 0))
 
 
 def _is_valid_email(text: str) -> bool:
@@ -52,11 +57,11 @@ def register(bot: telebot.TeleBot):
     @bot.callback_query_handler(func=lambda c: c.data == "menu_buy")
     def cb_buy(call: types.CallbackQuery):
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(
+        edit_markdown_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
             BUY_MENU,
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
             reply_markup=buy_menu_keyboard(),
         )
         _clear_chat_state(bot, call.message.chat.id)
@@ -71,11 +76,11 @@ def register(bot: telebot.TeleBot):
             return
         bot.answer_callback_query(call.id)
         renew_eligible = sheets.is_renewal_eligible(call.from_user.id, "ZOOM")
-        bot.edit_message_text(
+        edit_markdown_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
             ZOOM_CATEGORY_TEXT,
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
             reply_markup=zoom_plans_keyboard(plans, renew_eligible=renew_eligible),
         )
 
@@ -94,11 +99,11 @@ def register(bot: telebot.TeleBot):
             return
         bot.answer_callback_query(call.id)
         renew_eligible = sheets.is_renewal_eligible(call.from_user.id, "CANVA")
-        bot.edit_message_text(
+        edit_markdown_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
             CANVA_CATEGORY_TEXT,
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
             reply_markup=canva_plans_keyboard(plans, renew_eligible=renew_eligible),
         )
 
@@ -143,22 +148,13 @@ def register(bot: telebot.TeleBot):
             f"📸 Now send your *payment screenshot* as the next message.\n\n"
             f"Order ID: `{sanitize_code(order['order_id'])}`"
         )
-        try:
-            bot.edit_message_text(
-                prompt_text,
-                chat_id=call.message.chat.id,
-                message_id=call.message.message_id,
-                parse_mode="Markdown",
-                reply_markup=markup,
-            )
-        except Exception as e:
-            if "message is not modified" not in str(e).lower():
-                bot.edit_message_text(
-                    prompt_text,
-                    chat_id=call.message.chat.id,
-                    message_id=call.message.message_id,
-                    reply_markup=markup,
-                )
+        edit_markdown_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
+            prompt_text,
+            reply_markup=markup,
+        )
 
     # ── Persisted Media & Text Handlers (Serverless-Safe) ─────────────────────
 
@@ -349,11 +345,11 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
     renew_eligible = sheets.is_renewal_eligible(user.id, product_type)
     rp = str(plan.get("renew_price", "")).strip()
     if renew_eligible and rp and rp not in ("", "0", "0.0"):
-        chosen_price = int(float(rp))
+        chosen_price = _parse_price(rp)
         price_label = f"{rp} MMK (Renewal Price)"
     else:
-        chosen_price = int(float(plan["price"]))
-        price_label = f"{plan['price']} MMK"
+        chosen_price = _parse_price(plan.get("price", 0))
+        price_label = f"{plan.get('price', 0)} MMK"
 
     order = sheets.create_order(
         user_id=user.id,

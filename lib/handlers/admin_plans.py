@@ -55,8 +55,9 @@ def register(bot: telebot.TeleBot):
 
         for p in sorted(plans, key=lambda x: int(x.get("sort_order") or 99)):
             status_icon = "✅" if str(p.get("status","")).lower() == "active" else "❌"
+            price_val = int(float(str(p.get('price') or 0).replace(",", "")))
             text += (f"{status_icon} *{p.get('name','')}*\n"
-                     f"   {p.get('days','')}d · {int(float(p.get('price',0))):,} MMK\n")
+                     f"   {p.get('days','')}d · {price_val:,} MMK\n")
             markup.row(
                 types.InlineKeyboardButton(f"✏️ Edit", callback_data=f"plan_edit_{product}_{p['id']}"),
                 types.InlineKeyboardButton(f"🗑️ Del",  callback_data=f"plan_del_{product}_{p['id']}"),
@@ -139,7 +140,7 @@ def register(bot: telebot.TeleBot):
             f"✏️ *Edit Plan*\n\n"
             f"Name:   {plan.get('name')}\n"
             f"Days:   {plan.get('days')}\n"
-            f"Price:  {int(float(plan.get('price',0))):,} MMK\n"
+            f"Price:  {int(float(str(plan.get('price') or 0).replace(',', ''))):,} MMK\n"
             f"Status: {plan.get('status')}",
             parse_mode="Markdown", reply_markup=markup
         )
@@ -166,9 +167,9 @@ def register(bot: telebot.TeleBot):
     def cb_plan_field(call: types.CallbackQuery):
         if not is_admin(call.from_user.id): return
         # plan_field_{product}_{plan_id}_{field}
-        raw = call.data.replace("plan_field_", "")
-        parts = raw.split("_")
-        product, plan_id, field = parts[0], parts[1], parts[2]
+        raw = call.data.replace("plan_field_", "", 1)
+        product, rest = raw.split("_", 1)
+        plan_id, field = rest.rsplit("_", 1)
         bot.answer_callback_query(call.id)
         _state[call.message.chat.id] = {"action": "edit_plan", "product": product,
                                           "plan_id": plan_id, "field": field}

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from lib import sheets, config
 from lib.messages import MANUAL_ORDER_CREATED, ERROR_GENERIC
-from lib.bot_helpers import admin_main_keyboard
+from lib.bot_helpers import admin_main_keyboard, escape_md, sanitize_code, send_markdown_safe
 
 
 def is_admin(user_id: int) -> bool:
@@ -247,8 +247,8 @@ def register(bot: telebot.TeleBot):
                 expiry=expiry,
             )
             if delivery_text:
-                customer_msg += f"\n\n📦 *Your Access Details:*\n`{delivery_text}`"
-            bot.send_message(s["chat_id"], customer_msg, parse_mode="Markdown")
+                customer_msg += f"\n\n📦 *Your Access Details:*\n`{sanitize_code(delivery_text)}`"
+            send_markdown_safe(bot, s["chat_id"], customer_msg)
 
             # Send thermal receipt
             try:

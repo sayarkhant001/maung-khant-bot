@@ -9,7 +9,7 @@ from lib.messages import (
     WELCOME_MESSAGE, MAIN_MENU_TEXT, MY_SUBSCRIPTIONS_HEADER,
     NO_SUBSCRIPTIONS, SUPPORT_MESSAGE, ERROR_GENERIC
 )
-from lib.bot_helpers import main_menu_keyboard, back_to_main, format_subscription
+from lib.bot_helpers import main_menu_keyboard, back_to_main, format_subscription, edit_markdown_safe
 
 
 def register(bot: telebot.TeleBot):
@@ -85,11 +85,11 @@ def register(bot: telebot.TeleBot):
             types.InlineKeyboardButton("🔄 Renew", callback_data="menu_buy"),
             types.InlineKeyboardButton("🏠 Menu", callback_data="menu_home"),
         )
-        bot.edit_message_text(
+        edit_markdown_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
             text,
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
             reply_markup=markup,
         )
 

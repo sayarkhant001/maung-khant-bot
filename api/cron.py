@@ -16,11 +16,19 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from lib import config, sheets
+from lib.bot_helpers import escape_md, sanitize_code, send_markdown_safe
 from lib.messages import EXPIRY_REMINDER, EXPIRY_REMINDER_0, MANUAL_RENEWAL_REMINDER
 
 bot = telebot.TeleBot(config.BOT_TOKEN, parse_mode=None, threaded=False)
 
 CRON_SECRET = os.getenv("CRON_SECRET", "")  # optional security header
+
+
+def _parse_dt(val: str) -> datetime:
+    s = str(val or "").strip()
+    if len(s) >= 19:
+        return datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S")
+    return datetime.strptime(s[:10], "%Y-%m-%d")
 
 
 def run_cron() -> dict:
@@ -48,7 +56,7 @@ def run_cron() -> dict:
                 expiry_str = sub.get("expiry_date", "")
                 if not expiry_str:
                     continue
-                exp = datetime.strptime(str(expiry_str)[:19], "%Y-%m-%d %H:%M:%S")
+                exp = _parse_dt(expiry_str)
                 days_left = (exp - now).days
                 chat_id = int(sub.get("chat_id") or sub.get("user_id"))
                 sub_id = sub.get("id", "")
@@ -56,40 +64,40 @@ def run_cron() -> dict:
 
                 sent = False
 
-                if days_left == 0 and str(sub.get("reminder_0day_sent", "")).upper() != "TRUE":
-                    bot.send_message(
+                if days_left <= 0 and str(sub.get("reminder_0day_sent", "")).upper() != "TRUE":
+                    send_markdown_safe(
+                        bot,
                         chat_id,
-                        EXPIRY_REMINDER_0.format(product=product),
-                        parse_mode="Markdown",
+                        EXPIRY_REMINDER_0.format(product=escape_md(product)),
                     )
                     sheets.update_subscription(sub_id, reminder_0day_sent="TRUE")
                     sheets.expire_subscription(sub_id)
                     sheets.deactivate_manual_renewal(sub_id)
                     sent = True
 
-                elif days_left in (1,) and str(sub.get("reminder_1day_sent", "")).upper() != "TRUE":
-                    bot.send_message(
+                elif days_left == 1 and str(sub.get("reminder_1day_sent", "")).upper() != "TRUE":
+                    send_markdown_safe(
+                        bot,
                         chat_id,
-                        EXPIRY_REMINDER.format(product=product, days=days_left),
-                        parse_mode="Markdown",
+                        EXPIRY_REMINDER.format(product=escape_md(product), days=days_left),
                     )
                     sheets.update_subscription(sub_id, reminder_1day_sent="TRUE")
                     sent = True
 
-                elif days_left in (3,) and str(sub.get("reminder_3day_sent", "")).upper() != "TRUE":
-                    bot.send_message(
+                elif days_left == 3 and str(sub.get("reminder_3day_sent", "")).upper() != "TRUE":
+                    send_markdown_safe(
+                        bot,
                         chat_id,
-                        EXPIRY_REMINDER.format(product=product, days=days_left),
-                        parse_mode="Markdown",
+                        EXPIRY_REMINDER.format(product=escape_md(product), days=days_left),
                     )
                     sheets.update_subscription(sub_id, reminder_3day_sent="TRUE")
                     sent = True
 
                 elif days_left == 5 and str(sub.get("reminder_3day_sent", "")).upper() != "TRUE":
-                    bot.send_message(
+                    send_markdown_safe(
+                        bot,
                         chat_id,
-                        EXPIRY_REMINDER.format(product=product, days=days_left),
-                        parse_mode="Markdown",
+                        EXPIRY_REMINDER.format(product=escape_md(product), days=days_left),
                     )
                     sent = True
 
@@ -120,7 +128,6 @@ def run_cron() -> dict:
             except Exception:
                 days_left = "?"
 
-            from lib.bot_helpers import admin_main_keyboard
             markup = telebot.types.InlineKeyboardMarkup()
             markup.add(
                 telebot.types.InlineKeyboardButton(
@@ -135,18 +142,18 @@ def run_cron() -> dict:
                 )
             )
 
-            bot.send_message(
+            send_markdown_safe(
+                bot,
                 config.ADMIN_ID,
                 MANUAL_RENEWAL_REMINDER.format(
-                    username=username,
+                    username=escape_md(username),
                     user_id=user_id,
-                    product=product,
-                    plan_name=plan,
-                    sub_id=sub_id,
+                    product=escape_md(product),
+                    plan_name=escape_md(plan),
+                    sub_id=sanitize_code(sub_id),
                     expiry=expiry_str,
                     days_left=days_left,
                 ),
-                parse_mode="Markdown",
                 reply_markup=markup,
             )
 

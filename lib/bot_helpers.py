@@ -31,6 +31,33 @@ def send_markdown_safe(bot, chat_id: int, text: str, **kwargs):
         return bot.send_message(chat_id, text, **kwargs)
 
 
+def edit_markdown_safe(bot, chat_id: int, message_id: int, text: str, reply_markup=None):
+    """Edit a Markdown message safely, ignoring 'not modified' and falling back to plain text/send."""
+    try:
+        return bot.edit_message_text(
+            text,
+            chat_id=chat_id,
+            message_id=message_id,
+            parse_mode="Markdown",
+            reply_markup=reply_markup,
+        )
+    except Exception as e:
+        msg = str(e).lower()
+        if "message is not modified" in msg:
+            return None
+        try:
+            return bot.edit_message_text(
+                text,
+                chat_id=chat_id,
+                message_id=message_id,
+                reply_markup=reply_markup,
+            )
+        except Exception as e2:
+            if "message is not modified" in str(e2).lower():
+                return None
+            return bot.send_message(chat_id, text, reply_markup=reply_markup)
+
+
 def send_media_safe(
     bot,
     chat_id: int,
@@ -246,8 +273,8 @@ def admin_coupons_keyboard(coupons: List[Dict]) -> types.InlineKeyboardMarkup:
 # ─── Subscription Display ─────────────────────────────────────────────────────
 
 def format_subscription(sub: Dict) -> str:
-    product = sub.get("product_type", "Unknown")
-    plan = sub.get("plan_name", "")
+    product = str(sub.get("product_type", "Unknown"))
+    plan = str(sub.get("plan_name", ""))
     expiry = sub.get("expiry_date", "N/A")
     if isinstance(expiry, str) and len(expiry) > 10:
         expiry = expiry[:10]
@@ -255,11 +282,11 @@ def format_subscription(sub: Dict) -> str:
     icons = {"VPN": "🔐", "ZOOM": "🎥", "CANVA": "🎨"}
     icon = icons.get(product.upper(), "📦")
 
-    text = f"{icon} *{product} — {plan}*\n"
-    text += f"📅 Expires: `{expiry}`\n"
+    text = f"{icon} *{escape_md(product)} — {escape_md(plan)}*\n"
+    text += f"📅 Expires: `{sanitize_code(expiry)}`\n"
 
     if sub.get("key_or_link"):
-        text += f"🔑 Key: `{sub['key_or_link']}`\n"
+        text += f"🔑 Key: `{sanitize_code(sub['key_or_link'])}`\n"
 
     data_limit = sub.get("data_limit_gb")
     if data_limit and str(data_limit) not in ("", "0"):

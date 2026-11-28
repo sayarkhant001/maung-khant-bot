@@ -22,9 +22,11 @@ def webhook():
         return jsonify({"status": "ok", "bot": "@maungkhantsbot running"})
     try:
         from api.webhook import get_bot
-        update_dict = request.get_json(force=True, silent=True) or {}
+        update_dict = request.get_json(force=True, silent=True)
+        if not isinstance(update_dict, dict) or "update_id" not in update_dict:
+            return jsonify({"ok": True, "ignored": "no update_id"})
         update = telebot.types.Update.de_json(update_dict)
-        if update and getattr(update, "update_id", None) is not None:
+        if update:
             get_bot().process_new_updates([update])
         return jsonify({"ok": True})
     except Exception as e:
@@ -48,7 +50,7 @@ def cron():
 
 @app.route("/api/debug", methods=["GET"])
 def debug():
-    result = {"version": "2026-11-28-py-ocr-drive"}
+    result = {"version": "2026-11-28-v2-hardened"}
 
     # 1. Check raw env vars
     result["env_BOT_TOKEN"]    = "SET" if os.getenv("BOT_TOKEN") else "MISSING"

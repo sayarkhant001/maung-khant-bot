@@ -9,7 +9,7 @@ from lib import sheets, config, ocr
 from lib.messages import ADMIN_PANEL, ERROR_GENERIC
 from lib.bot_helpers import (
     admin_main_keyboard, admin_order_keyboard,
-    escape_md, sanitize_code, send_markdown_safe, send_media_safe,
+    escape_md, sanitize_code, send_markdown_safe, send_media_safe, edit_markdown_safe,
 )
 
 
@@ -305,10 +305,16 @@ Created:   {escape_md(order.get('created_at', ''))}"""
             return
         order_id = call.data[len("admin_approve_"):]
 
-        order = sheets.approve_order(order_id)
-        if not order:
+        existing = sheets.get_order(order_id)
+        if not existing:
             bot.answer_callback_query(call.id, "Order not found.", show_alert=True)
             return
+        cur_status = str(existing.get("status", "")).lower()
+        if cur_status in ("completed", "declined"):
+            bot.answer_callback_query(call.id, f"Order {existing['order_id']} is already {cur_status}.", show_alert=True)
+            return
+
+        order = sheets.approve_order(order_id) or existing
         bot.answer_callback_query(call.id)
 
         # Immediately notify customer: order approved, credentials coming soon
@@ -401,20 +407,52 @@ Created:   {escape_md(order.get('created_at', ''))}"""
 
         text = f"""👤 *User Details*
 ━━━━━━━━━━━━━━━━━━━
-Name:       {user.get('first_name','')} @{user.get('username','N/A')}
+Name:       {escape_md(user.get('first_name',''))} @{escape_md(user.get('username') or 'N/A')}
 ID:         `{user_id}`
-Joined:     {user.get('joined_at','')[:10]}
+Joined:     {escape_md(str(user.get('joined_at',''))[:10])}
 Blocked:    {'Yes ⛔' if is_blocked else 'No ✅'}
 Active Subs: {len(subs)}
 Orders:     {len(orders)}"""
 
         from lib.bot_helpers import admin_user_detail_keyboard
-        bot.edit_message_text(
+        edit_markdown_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
             text,
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
             reply_markup=admin_user_detail_keyboard(user_id, is_blocked),
+        )
+
+    @bot.callback_query_handler(func=lambda c: c.data.startswith("admin_user_orders_"))
+    def cb_user_orders(call: types.CallbackQuery):
+        if not is_admin(call.from_user.id):
+            return
+        user_id = int(call.data.replace("admin_user_orders_", ""))
+        bot.answer_callback_query(call.id)
+        orders = sheets.get_user_orders(user_id)
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("⬅️ Back", callback_data=f"admin_user_{user_id}"))
+        if not orders:
+            edit_markdown_safe(
+                bot,
+                call.message.chat.id,
+                call.message.message_id,
+                f"📋 *Orders for* `{user_id}`\n\nNo orders yet.",
+                reply_markup=markup,
+            )
+            return
+        lines = [f"📋 *Orders for* `{user_id}` ({len(orders)} total)", "━━━━━━━━━━━━━━━━━━━"]
+        for o in list(reversed(orders))[:15]:
+            lines.append(
+                f"• `{sanitize_code(o.get('order_id',''))}` · {escape_md(o.get('product_type',''))} "
+                f"· {escape_md(o.get('plan_name',''))} · {o.get('amount',0)} MMK · *{escape_md(o.get('status',''))}*"
+            )
+        edit_markdown_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
+            "\n".join(lines),
+            reply_markup=markup,
         )
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("admin_toggle_block_"))
@@ -514,6 +552,58 @@ Orders:     {len(orders)}"""
             lambda m: _create_coupon(bot, m)
         )
 
+    @bot.callback_query_handler(func=lambda c: c.data.startswith("admin_coupon_toggle_"))
+    def cb_coupon_toggle(call: types.CallbackQuery):
+        if not is_admin(call.from_user.id):
+            return
+        code = call.data[len("admin_coupon_toggle_"):]
+        new_state = sheets.toggle_coupon_active(code)
+        if new_state is None:
+            bot.answer_callback_query(call.id, "Coupon not found.", show_alert=True)
+            return
+        bot.answer_callback_query(call.id, f"{code} -> {'Active' if new_state else 'Inactive'}")
+        coupons = sheets.get_all_coupons()
+        from lib.bot_helpers import admin_coupons_keyboard
+        edit_markdown_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
+            f"🎟️ *Coupons* ({len(coupons)} total)",
+            reply_markup=admin_coupons_keyboard(coupons),
+        )
+
+    @bot.callback_query_handler(func=lambda c: c.data.startswith("admin_coupon_") and
+                                c.data != "admin_coupon_new" and
+                                not c.data.startswith("admin_coupon_toggle_"))
+    def cb_coupon_detail(call: types.CallbackQuery):
+        if not is_admin(call.from_user.id):
+            return
+        code = call.data[len("admin_coupon_"):]
+        coupon = sheets.get_coupon(code)
+        if not coupon:
+            bot.answer_callback_query(call.id, "Coupon not found.", show_alert=True)
+            return
+        bot.answer_callback_query(call.id)
+        is_act = str(coupon.get("is_active", "")).upper() == "TRUE"
+        text = (
+            f"🎟️ *Coupon* `{sanitize_code(coupon['code'])}`\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"Product:  {escape_md(coupon.get('product_type',''))}\n"
+            f"Plan:     {escape_md(coupon.get('plan_name',''))}\n"
+            f"Days:     {coupon.get('days','')}\n"
+            f"Uses:     {coupon.get('used_count',0)}/{coupon.get('max_uses',1)}\n"
+            f"Status:   {'✅ Active' if is_act else '❌ Inactive'}"
+        )
+        markup = types.InlineKeyboardMarkup(row_width=1)
+        markup.add(
+            types.InlineKeyboardButton(
+                "❌ Deactivate" if is_act else "✅ Activate",
+                callback_data=f"admin_coupon_toggle_{coupon['code']}",
+            ),
+            types.InlineKeyboardButton("⬅️ Back", callback_data="admin_coupons"),
+        )
+        edit_markdown_safe(bot, call.message.chat.id, call.message.message_id, text, reply_markup=markup)
+
     def _create_coupon(bot: telebot.TeleBot, message: types.Message):
         try:
             parts = message.text.strip().split()
@@ -589,9 +679,9 @@ Orders:     {len(orders)}"""
                 remind_label = "?"
 
             text += (
-                f"👤 @{username} · {product} · {plan}\n"
+                f"👤 @{escape_md(username)} · {escape_md(product)} · {escape_md(plan)}\n"
                 f"   Expiry: `{expiry_str}` ({days_label}) | {remind_label}\n"
-                f"   Sub: `{sub_id}`\n\n"
+                f"   Sub: `{sanitize_code(sub_id)}`\n\n"
             )
             markup.add(types.InlineKeyboardButton(
                 f"✅ Mark Renewed: {sub_id}",
@@ -601,9 +691,9 @@ Orders:     {len(orders)}"""
         markup.add(types.InlineKeyboardButton("⬅️ Admin Panel", callback_data="admin_panel"))
 
         # May exceed edit limit; send new message
-        bot.send_message(
+        send_markdown_safe(
+            bot,
             call.message.chat.id,
             text,
-            parse_mode="Markdown",
             reply_markup=markup,
         )

@@ -197,9 +197,9 @@ def _sheet_to_dicts(ws: gspread.Worksheet) -> List[Dict[str, Any]]:
 
 
 def _orders_to_dicts() -> List[Dict[str, Any]]:
-    """Return all order rows while preserving zero-padded numeric order IDs."""
+    """Return all order rows while preserving zero-padded order IDs and transaction numbers."""
     ws = get_sheet("orders")
-    records = ws.get_all_records(default_blank="", numericise_ignore=[1])
+    records = ws.get_all_records(default_blank="", numericise_ignore=[1, 17, 18, 19, 20, 21, 22])
     for idx, r in enumerate(records):
         r["order_id"] = _normalize_order_id(r.get("order_id", ""))
         r["_row_idx"] = idx + 2
@@ -682,6 +682,22 @@ def has_used_coupon(code: str, user_id: int) -> bool:
            str(r.get("user_id")) == str(user_id):
             return True
     return False
+
+
+def toggle_coupon_active(code: str) -> Optional[bool]:
+    """Toggle a coupon's is_active flag and return the new boolean state."""
+    ws = get_sheet("coupons")
+    headers = SHEET_SCHEMAS["coupons"]
+    coupon = get_coupon(code)
+    if not coupon:
+        return None
+    currently_active = str(coupon.get("is_active", "")).upper() == "TRUE"
+    new_val = "FALSE" if currently_active else "TRUE"
+    row_idx = _find_row(ws, "code", coupon["code"], headers)
+    if row_idx:
+        col = headers.index("is_active") + 1
+        ws.update_cell(row_idx, col, new_val)
+    return not currently_active
 
 
 # ─── Rate Limiting ────────────────────────────────────────────────────────────

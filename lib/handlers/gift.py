@@ -10,7 +10,7 @@ from lib.messages import (
     ERROR_INVALID_COUPON, ERROR_COUPON_CLAIMED,
     SUCCESS_COUPON_CLAIMED, ERROR_GENERIC
 )
-from lib.bot_helpers import back_to_main
+from lib.bot_helpers import back_to_main, escape_md, sanitize_code, send_markdown_safe
 
 
 def process_coupon_message(bot: telebot.TeleBot, message: types.Message):
@@ -117,11 +117,12 @@ def process_coupon_message(bot: telebot.TeleBot, message: types.Message):
 
     # Notify admin of coupon use
     try:
-        bot.send_message(
+        uname = escape_md(message.from_user.username or str(user_id))
+        send_markdown_safe(
+            bot,
             config.ADMIN_ID,
-            f"🎟️ Coupon `{code}` used by @{message.from_user.username or user_id}\n"
-            f"Product: {product_type} · {plan_name} · {days} days",
-            parse_mode="Markdown",
+            f"🎟️ Coupon `{sanitize_code(code)}` used by @{uname}\n"
+            f"Product: {escape_md(product_type)} · {escape_md(plan_name)} · {days} days",
         )
     except Exception:
         pass
