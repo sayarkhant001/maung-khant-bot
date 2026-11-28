@@ -15,7 +15,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from lib import config, sheets
-from lib.bot_helpers import escape_md, sanitize_code, send_markdown_safe
+from lib.bot_helpers import esc, send_safe
 from lib.messages import (
     EXPIRY_REMINDER_3,
     EXPIRY_REMINDER_2,
@@ -23,6 +23,12 @@ from lib.messages import (
     EXPIRY_REMINDER_0,
     MANUAL_RENEWAL_REMINDER,
 )
+
+_REMINDER_TIERS = {
+    3: ("reminder_3day_sent", EXPIRY_REMINDER_3),
+    2: ("reminder_2day_sent", EXPIRY_REMINDER_2),
+    1: ("reminder_1day_sent", EXPIRY_REMINDER_1),
+}
 
 bot = telebot.TeleBot(config.BOT_TOKEN, parse_mode=None, threaded=False)
 
@@ -129,13 +135,13 @@ def run_cron() -> dict:
                     updates = {"status": "expired"}
                     if days_left == 0 and not superseded and rem0 != "TRUE":
                         try:
-                            send_markdown_safe(
+                            send_safe(
                                 bot,
                                 chat_id,
                                 EXPIRY_REMINDER_0.format(
-                                    product=escape_md(product),
-                                    plan_name=escape_md(plan_name),
-                                    expiry_date=exp_disp,
+                                    product=esc(product),
+                                    plan_name=esc(plan_name),
+                                    expiry_date=esc(exp_disp),
                                 ),
                                 reply_markup=renew_markup,
                             )
@@ -152,56 +158,25 @@ def run_cron() -> dict:
                 elif superseded:
                     continue
 
-                elif days_left == 1 and rem1 != "TRUE":
-                    try:
-                        send_markdown_safe(
-                            bot,
-                            chat_id,
-                            EXPIRY_REMINDER_1.format(
-                                product=escape_md(product),
-                                plan_name=escape_md(plan_name),
-                                expiry_date=exp_disp,
-                            ),
-                            reply_markup=renew_markup,
-                        )
-                        sent = True
-                    except Exception as send_err:
-                        results["errors"].append(f"send 1d sub {sub_id}: {send_err}")
-                    sheets.update_subscription(sub_id, row_idx=row_idx, reminder_1day_sent="TRUE")
-
-                elif days_left == 2 and rem2 != "TRUE":
-                    try:
-                        send_markdown_safe(
-                            bot,
-                            chat_id,
-                            EXPIRY_REMINDER_2.format(
-                                product=escape_md(product),
-                                plan_name=escape_md(plan_name),
-                                expiry_date=exp_disp,
-                            ),
-                            reply_markup=renew_markup,
-                        )
-                        sent = True
-                    except Exception as send_err:
-                        results["errors"].append(f"send 2d sub {sub_id}: {send_err}")
-                    sheets.update_subscription(sub_id, row_idx=row_idx, reminder_2day_sent="TRUE")
-
-                elif days_left == 3 and rem3 != "TRUE":
-                    try:
-                        send_markdown_safe(
-                            bot,
-                            chat_id,
-                            EXPIRY_REMINDER_3.format(
-                                product=escape_md(product),
-                                plan_name=escape_md(plan_name),
-                                expiry_date=exp_disp,
-                            ),
-                            reply_markup=renew_markup,
-                        )
-                        sent = True
-                    except Exception as send_err:
-                        results["errors"].append(f"send 3d sub {sub_id}: {send_err}")
-                    sheets.update_subscription(sub_id, row_idx=row_idx, reminder_3day_sent="TRUE")
+                elif days_left in _REMINDER_TIERS:
+                    col_flag, template = _REMINDER_TIERS[days_left]
+                    already_sent = str(sub.get(col_flag, "")).upper() == "TRUE"
+                    if not already_sent:
+                        try:
+                            send_safe(
+                                bot,
+                                chat_id,
+                                template.format(
+                                    product=esc(product),
+                                    plan_name=esc(plan_name),
+                                    expiry_date=esc(exp_disp),
+                                ),
+                                reply_markup=renew_markup,
+                            )
+                            sent = True
+                        except Exception as send_err:
+                            results["errors"].append(f"send {days_left}d sub {sub_id}: {send_err}")
+                        sheets.update_subscription(sub_id, row_idx=row_idx, **{col_flag: "TRUE"})
 
                 if sent:
                     results["expiry_reminders_sent"] += 1
@@ -246,17 +221,17 @@ def run_cron() -> dict:
                 )
             )
 
-            send_markdown_safe(
+            send_safe(
                 bot,
                 config.ADMIN_ID,
                 MANUAL_RENEWAL_REMINDER.format(
-                    username=escape_md(username),
-                    user_id=user_id,
-                    product=escape_md(product),
-                    plan_name=escape_md(plan),
-                    sub_id=sanitize_code(sub_id),
-                    expiry=expiry_str,
-                    days_left=days_left,
+                    username=esc(username),
+                    user_id=esc(user_id),
+                    product=esc(product),
+                    plan_name=esc(plan),
+                    sub_id=esc(sub_id),
+                    expiry=esc(expiry_str),
+                    days_left=esc(days_left),
                 ),
                 reply_markup=markup,
             )

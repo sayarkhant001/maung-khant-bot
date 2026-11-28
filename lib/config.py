@@ -16,6 +16,8 @@ GOOGLE_SPREADSHEET_ID = os.environ["GOOGLE_SPREADSHEET_ID"]
 OUTLINE_SERVER_API = os.getenv("OUTLINE_SERVER_API", "")
 
 # ─── Operational Settings ─────────────────────────────────────────────────────
+BOT_MODE = (os.getenv("BOT_MODE", "live") or "live").strip().lower()
+ENABLED_PRODUCTS = os.getenv("ENABLED_PRODUCTS", "").strip()
 RATE_LIMIT_SECONDS = int(os.getenv("RATE_LIMIT_SECONDS", "3"))
 VPN_ORDER_EXPIRY_HOURS = int(os.getenv("VPN_ORDER_EXPIRY_HOURS", "24"))
 MANUAL_ORDER_EXPIRY_HOURS = int(os.getenv("MANUAL_ORDER_EXPIRY_HOURS", "72"))

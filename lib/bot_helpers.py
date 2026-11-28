@@ -1,12 +1,119 @@
 """
-Keyboard builders and helper utilities for the bot.
+Keyboard builders, safe HTML/Markdown formatting, and helper utilities for the bot.
 """
+import html
+import re
 import traceback
 from telebot import types
 from typing import Any, List, Dict
 
+from lib import config, products
 
-# ─── Markdown / Safe Messaging Helpers ────────────────────────────────────────
+
+# ─── Safe Formatting & Messaging Helpers ──────────────────────────────────────
+
+_TG_HTML_TAG_RE = re.compile(r"</?([a-z]+)(?:\s+[^>]*)?>", re.IGNORECASE)
+_SELF_CLOSING_OR_ALLOWED = {"b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "code", "pre", "blockquote", "a", "tg-spoiler"}
+
+
+def esc(text: Any) -> str:
+    """Escape HTML special characters (<, >, &) in dynamic values safely."""
+    s = str(text) if text is not None else ""
+    return html.escape(s, quote=False)
+
+
+def strip_html_tags(text: str) -> str:
+    """Strip Telegram HTML formatting tags and unescape entities for plain-text fallback."""
+    if not text:
+        return ""
+    stripped = _TG_HTML_TAG_RE.sub(
+        lambda m: "" if m.group(1).lower() in _SELF_CLOSING_OR_ALLOWED else m.group(0),
+        text,
+    )
+    return html.unescape(stripped)
+
+
+def truncate_html(text: str, max_len: int = 1020) -> str:
+    """
+    Truncate Telegram HTML without splitting an open tag or HTML entity,
+    then close any still-open tags in LIFO order within max_len.
+    """
+    s = str(text or "")
+    if len(s) <= max_len:
+        return s
+
+    suffix = "..."
+    budget = max(0, max_len - len(suffix) - 48)
+    cut = s[:budget]
+
+    # Never end inside an incomplete <tag ... or &entity;
+    last_lt = cut.rfind("<")
+    last_gt = cut.rfind(">")
+    if last_lt > last_gt:
+        cut = cut[:last_lt]
+    last_amp = cut.rfind("&")
+    last_semi = cut.rfind(";")
+    if last_amp > last_semi and (len(cut) - last_amp) <= 10:
+        cut = cut[:last_amp]
+
+    stack: List[str] = []
+    for m in _TG_HTML_TAG_RE.finditer(cut):
+        tag = m.group(1).lower()
+        if tag not in _SELF_CLOSING_OR_ALLOWED:
+            continue
+        is_close = m.group(0).startswith("</")
+        if is_close:
+            if stack and stack[-1] == tag:
+                stack.pop()
+            elif tag in stack:
+                idx = len(stack) - 1 - stack[::-1].index(tag)
+                del stack[idx:]
+        else:
+            stack.append(tag)
+
+    closing = "".join(f"</{tag}>" for tag in reversed(stack))
+    result = f"{cut.rstrip()}{suffix}{closing}"
+    if len(result) > max_len:
+        excess = len(result) - max_len
+        cut = cut[:max(0, len(cut) - excess)]
+        result = f"{cut.rstrip()}{suffix}{closing}"
+    return result
+
+
+def is_maintenance_mode() -> bool:
+    """Return True when BOT_MODE is configured as maintenance."""
+    return str(getattr(config, "BOT_MODE", "live") or "live").strip().lower() == "maintenance"
+
+
+def guard_maintenance(
+    bot,
+    chat_id: int,
+    user_id: int,
+    callback_id: str = "",
+    message_id: int = 0,
+) -> bool:
+    """
+    Block non-admin users politely when BOT_MODE is 'maintenance'.
+    Returns True if blocked (caller should return immediately).
+    """
+    if not is_maintenance_mode() or user_id == config.ADMIN_ID:
+        return False
+    from lib.messages import MAINTENANCE_MESSAGE
+    if callback_id:
+        try:
+            bot.answer_callback_query(
+                callback_id,
+                "🛠️ စနစ် ခေတ္တပြုပြင်နေပါသည်။",
+                show_alert=False,
+            )
+        except Exception:
+            pass
+    if message_id:
+        edit_safe(bot, chat_id, message_id, MAINTENANCE_MESSAGE)
+    else:
+        send_safe(bot, chat_id, MAINTENANCE_MESSAGE)
+    return True
+
 
 def escape_md(text: Any) -> str:
     """Escape Telegram legacy Markdown v1 special characters in dynamic text."""
@@ -22,32 +129,45 @@ def sanitize_code(text: Any) -> str:
     return s.replace("`", "'")
 
 
-def send_markdown_safe(bot, chat_id: int, text: str, **kwargs):
-    """Send a Markdown message, falling back to plain text if entity parsing fails."""
+def _plain_fallback_text(text: str, parse_mode: str) -> str:
+    if parse_mode and parse_mode.upper() == "HTML":
+        return strip_html_tags(text)
+    return text
+
+
+def send_safe(bot, chat_id: int, text: str, parse_mode: str = "HTML", **kwargs):
+    """Send an HTML (default) message, falling back cleanly to plain text on entity errors."""
     try:
-        return bot.send_message(chat_id, text, parse_mode="Markdown", **kwargs)
+        return bot.send_message(chat_id, text, parse_mode=parse_mode, **kwargs)
     except Exception as e:
-        print(f"Markdown send_message failed ({e}), retrying as plain text")
-        return bot.send_message(chat_id, text, **kwargs)
+        print(f"{parse_mode} send_message failed ({e}), retrying as plain text")
+        return bot.send_message(chat_id, _plain_fallback_text(text, parse_mode), **kwargs)
 
 
-def edit_markdown_safe(bot, chat_id: int, message_id: int, text: str, reply_markup=None):
-    """Edit a Markdown message safely, ignoring 'not modified' and falling back to plain text/send."""
+def edit_safe(
+    bot,
+    chat_id: int,
+    message_id: int,
+    text: str,
+    reply_markup=None,
+    parse_mode: str = "HTML",
+):
+    """Edit an HTML (default) message safely, ignoring 'not modified' and falling back gracefully."""
     try:
         return bot.edit_message_text(
             text,
             chat_id=chat_id,
             message_id=message_id,
-            parse_mode="Markdown",
+            parse_mode=parse_mode,
             reply_markup=reply_markup,
         )
     except Exception as e:
-        msg = str(e).lower()
-        if "message is not modified" in msg:
+        if "message is not modified" in str(e).lower():
             return None
+        plain = _plain_fallback_text(text, parse_mode)
         try:
             return bot.edit_message_text(
-                text,
+                plain,
                 chat_id=chat_id,
                 message_id=message_id,
                 reply_markup=reply_markup,
@@ -55,7 +175,17 @@ def edit_markdown_safe(bot, chat_id: int, message_id: int, text: str, reply_mark
         except Exception as e2:
             if "message is not modified" in str(e2).lower():
                 return None
-            return bot.send_message(chat_id, text, reply_markup=reply_markup)
+            return send_safe(bot, chat_id, text, parse_mode=parse_mode, reply_markup=reply_markup)
+
+
+def send_markdown_safe(bot, chat_id: int, text: str, **kwargs):
+    """Send a Markdown message, falling back to plain text if entity parsing fails."""
+    return send_safe(bot, chat_id, text, parse_mode="Markdown", **kwargs)
+
+
+def edit_markdown_safe(bot, chat_id: int, message_id: int, text: str, reply_markup=None):
+    """Edit a Markdown message safely, ignoring 'not modified' and falling back to plain text/send."""
+    return edit_safe(bot, chat_id, message_id, text, reply_markup=reply_markup, parse_mode="Markdown")
 
 
 def send_media_safe(
@@ -65,32 +195,36 @@ def send_media_safe(
     caption: str,
     is_document: bool = False,
     reply_markup=None,
+    parse_mode: str = "HTML",
 ):
     """
     Send a photo or document with caption and automatic fallbacks:
-    1. Primary media method with Markdown
-    2. Primary media method as plain text
-    3. Alternate media method (photo <-> document) with Markdown, then plain text
-    4. Text message fallback so admin notifications are never dropped
+    1. Primary media method with formatted caption (HTML by default)
+    2. Primary media method with plain caption (tags stripped)
+    3. Alternate media method (photo <-> document) formatted, then plain
+    4. Formatted text message fallback so admin notifications are never dropped
     """
-    safe_caption = (caption or "")[:1024]
+    is_html = bool(parse_mode and parse_mode.upper() == "HTML")
+    formatted_caption = truncate_html(caption or "", 1020) if is_html else (caption or "")[:1024]
+    plain_caption = (_plain_fallback_text(caption or "", parse_mode))[:1024]
+
     primary = bot.send_document if is_document else bot.send_photo
     alternate = bot.send_photo if is_document else bot.send_document
 
     attempts = [
-        (primary, {"parse_mode": "Markdown"}),
-        (primary, {}),
-        (alternate, {"parse_mode": "Markdown"}),
-        (alternate, {}),
+        (primary, formatted_caption, {"parse_mode": parse_mode}),
+        (primary, plain_caption, {}),
+        (alternate, formatted_caption, {"parse_mode": parse_mode}),
+        (alternate, plain_caption, {}),
     ]
-    for fn, extra in attempts:
+    for fn, cap, extra in attempts:
         try:
-            return fn(chat_id, file_id, caption=safe_caption, reply_markup=reply_markup, **extra)
+            return fn(chat_id, file_id, caption=cap, reply_markup=reply_markup, **extra)
         except Exception as e:
             print(f"Media send attempt failed ({fn.__name__}, {extra}): {e}")
 
     traceback.print_exc()
-    return bot.send_message(chat_id, caption, reply_markup=reply_markup)
+    return send_safe(bot, chat_id, caption, parse_mode=parse_mode, reply_markup=reply_markup)
 
 
 # ─── Main Menus ───────────────────────────────────────────────────────────────
@@ -110,10 +244,8 @@ def main_menu_keyboard() -> types.InlineKeyboardMarkup:
 
 def buy_menu_keyboard() -> types.InlineKeyboardMarkup:
     markup = types.InlineKeyboardMarkup(row_width=1)
-    markup.add(
-        types.InlineKeyboardButton("🎥 Zoom Pro Plan များ", callback_data="cat_zoom"),
-        types.InlineKeyboardButton("🎨 Canva Pro Plan များ", callback_data="cat_canva"),
-    )
+    for spec in products.get_enabled_products():
+        markup.add(types.InlineKeyboardButton(spec.menu_label, callback_data=f"cat_{spec.slug}"))
     markup.add(types.InlineKeyboardButton("🏠 ပင်မစာမျက်နှာ", callback_data="menu_home"))
     return markup
 
@@ -135,7 +267,12 @@ def back_to_buy() -> types.InlineKeyboardMarkup:
 
 # ─── Plan Keyboards ───────────────────────────────────────────────────────────
 
-def zoom_plans_keyboard(plans: List[Dict], renew_eligible: bool = False) -> types.InlineKeyboardMarkup:
+def plans_keyboard(product_type: str, plans: List[Dict], renew_eligible: bool = False) -> types.InlineKeyboardMarkup:
+    """Build a plan selection keyboard dynamically from the product registry."""
+    spec = products.get_product(product_type)
+    emoji = spec.emoji if spec else products.get_product_icon(product_type)
+    slug = spec.slug if spec else str(product_type or "zoom").strip().lower()
+
     markup = types.InlineKeyboardMarkup(row_width=1)
     for p in sorted(plans, key=lambda x: int(x.get("sort_order", 99) or 99)):
         rp = str(p.get("renew_price", "")).strip()
@@ -143,24 +280,18 @@ def zoom_plans_keyboard(plans: List[Dict], renew_eligible: bool = False) -> type
             price_label = f"🔄 {rp} MMK (သက်တမ်းတိုး)"
         else:
             price_label = f"{p['price']} MMK"
-        label = f"🎥 {p['name']} · {p['days']} ရက် · {price_label}"
-        markup.add(types.InlineKeyboardButton(label, callback_data=f"plan_zoom_{p['id']}"))
+        label = f"{emoji} {p['name']} · {p['days']} ရက် · {price_label}"
+        markup.add(types.InlineKeyboardButton(label, callback_data=f"plan_{slug}_{p['id']}"))
     markup.add(types.InlineKeyboardButton("⬅️ နောက်သို့", callback_data="menu_buy"))
     return markup
+
+
+def zoom_plans_keyboard(plans: List[Dict], renew_eligible: bool = False) -> types.InlineKeyboardMarkup:
+    return plans_keyboard("ZOOM", plans, renew_eligible=renew_eligible)
 
 
 def canva_plans_keyboard(plans: List[Dict], renew_eligible: bool = False) -> types.InlineKeyboardMarkup:
-    markup = types.InlineKeyboardMarkup(row_width=1)
-    for p in sorted(plans, key=lambda x: int(x.get("sort_order", 99) or 99)):
-        rp = str(p.get("renew_price", "")).strip()
-        if renew_eligible and rp and rp not in ("", "0", "0.0"):
-            price_label = f"🔄 {rp} MMK (သက်တမ်းတိုး)"
-        else:
-            price_label = f"{p['price']} MMK"
-        label = f"🎨 {p['name']} · {p['days']} ရက် · {price_label}"
-        markup.add(types.InlineKeyboardButton(label, callback_data=f"plan_canva_{p['id']}"))
-    markup.add(types.InlineKeyboardButton("⬅️ နောက်သို့", callback_data="menu_buy"))
-    return markup
+    return plans_keyboard("CANVA", plans, renew_eligible=renew_eligible)
 
 
 # ─── Payment Keyboards ────────────────────────────────────────────────────────
@@ -303,29 +434,28 @@ def format_subscription(sub: Dict) -> str:
             expiry = exp_d.strftime("%Y-%m-%d")
             rem = (exp_d - sheets.now_mmt().date()).days
             if rem == 0:
-                rem_line = "⏳ ကျန်ရက်: ယနေ့ သက်တမ်းကုန်မည်\n"
+                rem_line = "⏳ ကျန်ရက်: <b>ယနေ့ သက်တမ်းကုန်မည်</b>\n"
             elif rem > 0:
-                rem_line = f"⏳ ကျန်ရက်: `{rem} ရက်`\n"
+                rem_line = f"⏳ ကျန်ရက်: <code>{rem} ရက်</code>\n"
             else:
-                rem_line = f"⚠️ သက်တမ်းကုန်ပြီး (`{abs(rem)} ရက်`)\n"
+                rem_line = f"⚠️ သက်တမ်းကုန်ပြီး (<code>{abs(rem)} ရက်</code>)\n"
     except Exception:
         pass
 
-    icons = {"VPN": "🔐", "ZOOM": "🎥", "CANVA": "🎨"}
-    icon = icons.get(product.upper(), "📦")
+    icon = products.get_product_icon(product)
 
-    text = f"{icon} *{escape_md(product)} — {escape_md(plan)}*\n"
-    text += f"📅 သက်တမ်းကုန်: `{sanitize_code(expiry)}`\n"
+    text = f"{icon} <b>{esc(product)} — {esc(plan)}</b>\n"
+    text += f"📅 သက်တမ်းကုန်: <code>{esc(expiry)}</code>\n"
     if rem_line:
         text += rem_line
 
     if sub.get("key_or_link"):
-        text += f"🔑 Key / Link: `{sanitize_code(sub['key_or_link'])}`\n"
+        text += f"🔑 Key / Link: <code>{esc(sub['key_or_link'])}</code>\n"
 
     data_limit = sub.get("data_limit_gb")
     if data_limit and str(data_limit) not in ("", "0"):
         used = sub.get("data_used_gb", 0) or 0
-        text += f"💾 ဒေတာ: {used}/{data_limit} GB\n"
+        text += f"💾 ဒေတာ: <code>{esc(used)}/{esc(data_limit)} GB</code>\n"
 
     return text
 
@@ -334,17 +464,17 @@ def format_payment_methods(methods: List[Dict]) -> str:
     lines = []
     for m in methods:
         icon = m.get("icon", "💳")
-        acc = sanitize_code(m.get("account_info", ""))
-        name = escape_md(m.get("account_name", ""))
-        note = escape_md(m.get("note", ""))
-        method_title = escape_md(m.get("name", "Bank"))
+        acc = esc(m.get("account_info", ""))
+        name = esc(m.get("account_name", ""))
+        note = esc(m.get("note", ""))
+        method_title = esc(m.get("name", "Bank"))
 
-        block = f"{icon} *{method_title}*\n"
+        block = f"{esc(icon)} <b>{method_title}</b>\n"
         if name:
             block += f"👤 {name}\n"
-        block += f"🔢 `{acc}`\n"
+        block += f"🔢 <code>{acc}</code>\n"
         if note:
-            block += f"📝 _{note}_\n"
+            block += f"📝 <i>{note}</i>\n"
 
         lines.append(block.strip())
     return "\n\n".join(lines)

@@ -52,7 +52,7 @@ def cron():
 
 @app.route("/api/debug", methods=["GET"])
 def debug():
-    result = {"version": "2026-11-28-sub-renew"}
+    result = {"version": "2026-11-28-future-proof"}
 
     # 1. Check raw env vars
     result["env_BOT_TOKEN"]    = "SET" if os.getenv("BOT_TOKEN") else "MISSING"
@@ -74,8 +74,10 @@ def debug():
 
     # 2. Load config
     try:
-        from lib import config
+        from lib import config, products
         result["config"] = "OK"
+        result["bot_mode"] = config.BOT_MODE
+        result["enabled_products"] = [p.code for p in products.get_enabled_products()]
         result["bot_token_prefix"] = config.BOT_TOKEN[:8] + "..."
         result["admin_id"] = config.ADMIN_ID
     except Exception as e:

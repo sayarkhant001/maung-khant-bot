@@ -5,11 +5,11 @@ All handlers require ADMIN_ID check.
 import telebot
 from telebot import types
 
-from lib import sheets, config, ocr
+from lib import sheets, config, ocr, products
 from lib.messages import ADMIN_PANEL, ERROR_GENERIC
 from lib.bot_helpers import (
     admin_main_keyboard, admin_order_keyboard,
-    escape_md, sanitize_code, send_markdown_safe, send_media_safe, edit_markdown_safe,
+    esc, send_safe, send_media_safe, edit_safe,
 )
 
 
@@ -52,15 +52,18 @@ def deliver_product_for_order(bot: telebot.TeleBot, message: types.Message, orde
     added_rem = int(sub.get("_added_remaining_days", 0) or 0)
     from lib.messages import ORDER_VERIFIED_MANUAL
     user_msg = ORDER_VERIFIED_MANUAL.format(
-        order_id=order["order_id"],
-        product=f"{escape_md(product_type)} — {escape_md(plan_name)}",
-        delivery_info=delivery_info,
+        order_id=esc(order["order_id"]),
+        product=f"{esc(product_type)} — {esc(plan_name)}",
+        delivery_info=esc(delivery_info),
     )
     if added_rem > 0:
-        user_msg += f"\n\n🎁 _လက်ကျန် +{added_rem} ရက်ကို သက်တမ်းအသစ်တွင် ဆက်လက်ပေါင်းထည့်ပေးပြီးပါပြီ (ကုန်ဆုံးရက် - {str(sub.get('expiry_date', ''))[:10]})။_"
+        user_msg += (
+            f"\n\n🎁 <i>လက်ကျန် +{added_rem} ရက်ကို သက်တမ်းအသစ်တွင် "
+            f"ဆက်လက်ပေါင်းထည့်ပေးပြီးပါပြီ (ကုန်ဆုံးရက် — {esc(str(sub.get('expiry_date', ''))[:10])})။</i>"
+        )
 
     try:
-        send_markdown_safe(bot, user_chat_id, user_msg)
+        send_safe(bot, user_chat_id, user_msg)
 
         # Send thermal receipt image
         try:
@@ -81,17 +84,19 @@ def deliver_product_for_order(bot: telebot.TeleBot, message: types.Message, orde
             bot.send_photo(
                 user_chat_id,
                 _io.BytesIO(receipt_png),
-                caption="🧾 *သင်၏ တရားဝင် ငွေလက်ခံဖြတ်ပိုင်း (Receipt)*\nKhant Digital Products • @KhantsManagerBot",
-                parse_mode="Markdown",
+                caption="🧾 <b>သင်၏ တရားဝင် ငွေလက်ခံဖြတ်ပိုင်း (Receipt)</b>\nKhant Digital Products • @KhantsManagerBot",
+                parse_mode="HTML",
             )
         except Exception as _re:
             print(f"Receipt generation error: {_re}")
 
-        rem_note = f"\n➕ လက်ကျန်ပေါင်းရက်: +{added_rem} ရက်" if added_rem > 0 else ""
-        bot.send_message(
+        rem_note = f"\n➕ <b>လက်ကျန်ပေါင်းရက်:</b> <code>+{added_rem} ရက်</code>" if added_rem > 0 else ""
+        send_safe(
+            bot,
             message.chat.id,
-            f"✅ ပစ္စည်းအချက်အလက်နှင့် Receipt ကို ဝယ်သူထံ ပေးပို့ပြီးပါပြီ။\n🆔 Order ID: `{order['order_id']}`\n🔑 Subscription: `{sub['id']}`{rem_note}",
-            parse_mode="Markdown",
+            f"✅ ပစ္စည်းအချက်အလက်နှင့် Receipt ကို ဝယ်သူထံ ပေးပို့ပြီးပါပြီ။\n"
+            f"🆔 <b>Order ID:</b> <code>{esc(order['order_id'])}</code>\n"
+            f"🔑 <b>Subscription:</b> <code>{esc(sub['id'])}</code>{rem_note}",
         )
     except Exception as e:
         bot.send_message(message.chat.id, f"⚠️ ဝယ်သူထံ ပေးပို့ရာတွင် အမှားရှိနေပါသည် - {e}")
@@ -112,18 +117,18 @@ def decline_order_for_id(bot: telebot.TeleBot, message: types.Message, order_id:
         user_chat_id = int(order.get("chat_id") or order.get("user_id"))
         from lib.messages import ORDER_DECLINED
         try:
-            send_markdown_safe(
+            send_safe(
                 bot,
                 user_chat_id,
                 ORDER_DECLINED.format(
-                    order_id=order["order_id"],
-                    support=escape_md(config.SUPPORT_USERNAME),
+                    order_id=esc(order["order_id"]),
+                    support=esc(config.SUPPORT_USERNAME),
                 ),
             )
         except Exception:
             pass
 
-    bot.send_message(message.chat.id, f"✅ အော်ဒါ `{order_id}` ကို ငြင်းပယ်ပြီးပါပြီ။", parse_mode="Markdown")
+    send_safe(bot, message.chat.id, f"✅ အော်ဒါ <code>{esc(order_id)}</code> ကို ငြင်းပယ်ပြီးပါပြီ။")
 
 
 def execute_broadcast(bot: telebot.TeleBot, message: types.Message, row_idx=None):
@@ -144,14 +149,15 @@ def execute_broadcast(bot: telebot.TeleBot, message: types.Message, row_idx=None
             continue
         try:
             chat_id = int(u.get("chat_id") or u.get("user_id"))
-            send_markdown_safe(bot, chat_id, text)
+            send_safe(bot, chat_id, text)
             success += 1
         except Exception:
             fail += 1
 
-    bot.send_message(
+    send_safe(
+        bot,
         message.chat.id,
-        f"📢 ကြေညာစာ ပေးပို့ပြီးပါပြီ။\n✅ အောင်မြင်: {success}\n❌ မအောင်မြင်: {fail}",
+        f"📢 <b>ကြေညာစာ ပေးပို့ပြီးပါပြီ။</b>\n✅ အောင်မြင်: <code>{success}</code>\n❌ မအောင်မြင်: <code>{fail}</code>",
     )
 
 
@@ -169,16 +175,21 @@ def create_coupon_from_message(bot: telebot.TeleBot, message: types.Message, row
             raise ValueError("အချက်အလက် မပြည့်စုံပါ")
         code, product, plan, days, max_uses = parts[0], parts[1], parts[2], int(parts[3]), int(parts[4])
         sheets.create_coupon(code, product.upper(), plan, days, max_uses)
-        send_markdown_safe(
+        send_safe(
             bot,
             message.chat.id,
-            f"✅ Coupon ဖန်တီးပြီးပါပြီ!\nCode: `{sanitize_code(code.upper())}`\nပစ္စည်း: {escape_md(product.upper())}\nPlan: {escape_md(plan)}\nရက်: {days}\nအများဆုံးအကြိမ်: {max_uses}",
+            "✅ <b>Coupon ဖန်တီးပြီးပါပြီ!</b>\n"
+            f"Code: <code>{esc(code.upper())}</code>\n"
+            f"ပစ္စည်း: <b>{esc(product.upper())}</b>\n"
+            f"Plan: {esc(plan)}\n"
+            f"ရက်: <code>{days}</code>\n"
+            f"အများဆုံးအကြိမ်: <code>{max_uses}</code>",
         )
     except Exception as e:
-        bot.send_message(
+        send_safe(
+            bot,
             message.chat.id,
-            f"❌ အမှား: {e}\n\nပုံစံ - `CODE PRODUCT PLAN_NAME DAYS MAX_USES`",
-            parse_mode="Markdown",
+            f"❌ အမှား: {esc(e)}\n\nပုံစံ — <code>CODE PRODUCT PLAN_NAME DAYS MAX_USES</code>",
         )
 
 
@@ -193,10 +204,10 @@ def register(bot: telebot.TeleBot):
             sheets.clear_user_state(message.chat.id)
         except Exception:
             pass
-        bot.send_message(
+        send_safe(
+            bot,
             message.chat.id,
             ADMIN_PANEL,
-            parse_mode="Markdown",
             reply_markup=admin_main_keyboard(),
         )
 
@@ -211,11 +222,11 @@ def register(bot: telebot.TeleBot):
             sheets.clear_user_state(call.message.chat.id)
         except Exception:
             pass
-        bot.edit_message_text(
+        edit_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
             ADMIN_PANEL,
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
             reply_markup=admin_main_keyboard(),
         )
 
@@ -232,27 +243,30 @@ def register(bot: telebot.TeleBot):
             bot.answer_callback_query(call.id, f"အမှား: {e}", show_alert=True)
             return
 
-        text = f"""📊 *Bot စာရင်းချုပ်*
-━━━━━━━━━━━━━━━━━━━
-👥 စုစုပေါင်းသုံးစွဲသူ:   {s['total_users']}
-📦 လက်ရှိ Sub များ:     {s['active_subscriptions']}
-━━━━━━━━━━━━━━━━━━━
-🧾 စုစုပေါင်းအော်ဒါ:     {s['total_orders']}
-✅ အတည်ပြုပြီး:        {s['approved_orders']}
-⏳ စစ်ဆေးရန်ကျန်:      {s['pending_orders']}
-━━━━━━━━━━━━━━━━━━━
-💰 စုစုပေါင်းဝင်ငွေ:     {s['total_revenue']:,} MMK
-📅 ယနေ့အော်ဒါ:         {s['today_orders']}
-📅 ယနေ့ဝင်ငွေ:         {s['today_revenue']:,} MMK"""
+        text = (
+            "📊 <b>Bot စာရင်းချုပ်</b>\n"
+            "<blockquote>"
+            f"👥 <b>စုစုပေါင်းသုံးစွဲသူ:</b> <code>{s['total_users']}</code>\n"
+            f"📦 <b>လက်ရှိ Sub များ:</b> <code>{s['active_subscriptions']}</code>\n"
+            f"🧾 <b>စုစုပေါင်းအော်ဒါ:</b> <code>{s['total_orders']}</code>\n"
+            f"✅ <b>အတည်ပြုပြီး:</b> <code>{s['approved_orders']}</code>\n"
+            f"⏳ <b>စစ်ဆေးရန်ကျန်:</b> <code>{s['pending_orders']}</code>"
+            "</blockquote>\n"
+            "<blockquote>"
+            f"💰 <b>စုစုပေါင်းဝင်ငွေ:</b> <code>{s['total_revenue']:,} MMK</code>\n"
+            f"📅 <b>ယနေ့အော်ဒါ:</b> <code>{s['today_orders']}</code>\n"
+            f"📅 <b>ယနေ့ဝင်ငွေ:</b> <code>{s['today_revenue']:,} MMK</code>"
+            "</blockquote>"
+        )
 
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("⬅️ Admin Panel", callback_data="admin_panel"))
 
-        bot.edit_message_text(
+        edit_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
             text,
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
             reply_markup=markup,
         )
 
@@ -272,10 +286,11 @@ def register(bot: telebot.TeleBot):
         if not orders:
             markup = types.InlineKeyboardMarkup()
             markup.add(types.InlineKeyboardButton("⬅️ Admin Panel", callback_data="admin_panel"))
-            bot.edit_message_text(
+            edit_safe(
+                bot,
+                call.message.chat.id,
+                call.message.message_id,
                 "✅ စစ်ဆေးရန် ကျန်ရှိသော အော်ဒါ မရှိပါ။",
-                chat_id=call.message.chat.id,
-                message_id=call.message.message_id,
                 reply_markup=markup,
             )
             return
@@ -289,11 +304,11 @@ def register(bot: telebot.TeleBot):
             ))
         markup.add(types.InlineKeyboardButton("⬅️ Admin Panel", callback_data="admin_panel"))
 
-        bot.edit_message_text(
-            f"⏳ *စစ်ဆေးရန် ကျန်ရှိသော အော်ဒါများ* ({len(orders)} ခု)",
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
+        edit_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
+            f"⏳ <b>စစ်ဆေးရန် ကျန်ရှိသော အော်ဒါများ</b> ({len(orders)} ခု)",
             reply_markup=markup,
         )
 
@@ -354,7 +369,7 @@ def register(bot: telebot.TeleBot):
         if file_id:
             send_media_safe(bot, call.message.chat.id, file_id, text, reply_markup=markup)
         else:
-            send_markdown_safe(bot, call.message.chat.id, text, reply_markup=markup)
+            send_safe(bot, call.message.chat.id, text, reply_markup=markup)
 
     # ── Approve / Decline ─────────────────────────────────────────────────────
 
@@ -380,10 +395,10 @@ def register(bot: telebot.TeleBot):
         try:
             user_chat_id_now = int(order.get("chat_id") or order.get("user_id"))
             from lib.messages import ORDER_APPROVED_NOTIFICATION
-            send_markdown_safe(
+            send_safe(
                 bot,
                 user_chat_id_now,
-                ORDER_APPROVED_NOTIFICATION.format(order_id=order["order_id"]),
+                ORDER_APPROVED_NOTIFICATION.format(order_id=esc(order["order_id"])),
             )
         except Exception:
             pass  # don't block admin flow
@@ -397,12 +412,12 @@ def register(bot: telebot.TeleBot):
         )
 
         # Ask admin for delivery details (key/link/credentials)
-        bot.send_message(
+        send_safe(
+            bot,
             call.message.chat.id,
-            f"✅ အော်ဒါ `{order['order_id']}` ကို အတည်ပြုပြီး ဝယ်သူထံ အကြောင်းကြားပြီးပါပြီ။\n\n"
-            f"📤 ဝယ်သူထံ ပေးပို့မည့် Account / Link / Key အချက်အလက်ကို ပေးပို့ပါ -\n"
-            f"_(Zoom credentials, Canva invite link, VPN key စသည်)_",
-            parse_mode="Markdown",
+            f"✅ အော်ဒါ <code>{esc(order['order_id'])}</code> ကို အတည်ပြုပြီး ဝယ်သူထံ အကြောင်းကြားပြီးပါပြီ။\n\n"
+            f"📤 ဝယ်သူထံ ပေးပို့မည့် Account / Link / Key အချက်အလက်ကို ပေးပို့ပါ —\n"
+            f"<i>(Zoom credentials, Canva invite link, VPN key စသည်)</i>",
         )
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("admin_decline_"))
@@ -419,10 +434,11 @@ def register(bot: telebot.TeleBot):
             {"order_id": order_id},
         )
 
-        bot.send_message(
+        send_safe(
+            bot,
             call.message.chat.id,
-            f"❌ အော်ဒါ `{order_id}` ကို ငြင်းပယ်နေပါသည်။\nအကြောင်းပြချက် ရိုက်ထည့်ပေးပို့ပါ (သို့မဟုတ် မည်သည့်စာမဆို ပို့ပါ) -",
-            parse_mode="Markdown",
+            f"❌ အော်ဒါ <code>{esc(order_id)}</code> ကို ငြင်းပယ်နေပါသည်။\n"
+            "အကြောင်းပြချက် ရိုက်ထည့်ပေးပို့ပါ (သို့မဟုတ် မည်သည့်စာမဆို ပို့ပါ) —",
         )
 
     # ── Users ─────────────────────────────────────────────────────────────────
@@ -439,11 +455,11 @@ def register(bot: telebot.TeleBot):
 
         users = sheets.get_all_users()
         from lib.bot_helpers import admin_users_keyboard
-        bot.edit_message_text(
-            f"👥 *သုံးစွဲသူများ* (စုစုပေါင်း {len(users)} ဦး)",
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
+        edit_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
+            f"👥 <b>သုံးစွဲသူများ</b> (စုစုပေါင်း {len(users)} ဦး)",
             reply_markup=admin_users_keyboard(users, page),
         )
 
@@ -464,17 +480,20 @@ def register(bot: telebot.TeleBot):
         orders = sheets.get_user_orders(user_id)
         is_blocked = str(user.get("is_blocked", "")).upper() == "TRUE"
 
-        text = f"""👤 *သုံးစွဲသူ အချက်အလက်*
-━━━━━━━━━━━━━━━━━━━
-အမည်:        {escape_md(user.get('first_name',''))} @{escape_md(user.get('username') or 'N/A')}
-ID:          `{user_id}`
-စတင်သုံးရက်:  {escape_md(str(user.get('joined_at',''))[:10])}
-ပိတ်ထားမှု:     {'ပိတ်ထားသည် ⛔' if is_blocked else 'ဖွင့်ထားသည် ✅'}
-လက်ရှိ Sub:    {len(subs)}
-အော်ဒါ:        {len(orders)}"""
+        text = (
+            "👤 <b>သုံးစွဲသူ အချက်အလက်</b>\n"
+            "<blockquote>"
+            f"<b>အမည်:</b> {esc(user.get('first_name',''))} @{esc(user.get('username') or 'N/A')}\n"
+            f"<b>ID:</b> <code>{user_id}</code>\n"
+            f"<b>စတင်သုံးရက်:</b> {esc(str(user.get('joined_at',''))[:10])}\n"
+            f"<b>ပိတ်ထားမှု:</b> {'ပိတ်ထားသည် ⛔' if is_blocked else 'ဖွင့်ထားသည် ✅'}\n"
+            f"<b>လက်ရှိ Sub:</b> <code>{len(subs)}</code>\n"
+            f"<b>အော်ဒါ:</b> <code>{len(orders)}</code>"
+            "</blockquote>"
+        )
 
         from lib.bot_helpers import admin_user_detail_keyboard
-        edit_markdown_safe(
+        edit_safe(
             bot,
             call.message.chat.id,
             call.message.message_id,
@@ -492,25 +511,29 @@ ID:          `{user_id}`
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("⬅️ နောက်သို့", callback_data=f"admin_user_{user_id}"))
         if not orders:
-            edit_markdown_safe(
+            edit_safe(
                 bot,
                 call.message.chat.id,
                 call.message.message_id,
-                f"📋 *အော်ဒါများ* (`{user_id}`)\n\nအော်ဒါ မရှိသေးပါ။",
+                f"📋 <b>အော်ဒါများ</b> (<code>{user_id}</code>)\n\nအော်ဒါ မရှိသေးပါ။",
                 reply_markup=markup,
             )
             return
-        lines = [f"📋 *အော်ဒါများ* (`{user_id}` · စုစုပေါင်း {len(orders)})", "━━━━━━━━━━━━━━━━━━━"]
+        items = []
         for o in list(reversed(orders))[:15]:
-            lines.append(
-                f"• `{sanitize_code(o.get('order_id',''))}` · {escape_md(o.get('product_type',''))} "
-                f"· {escape_md(o.get('plan_name',''))} · {o.get('amount',0)} MMK · *{escape_md(o.get('status',''))}*"
+            items.append(
+                f"• <code>{esc(o.get('order_id',''))}</code> · {esc(o.get('product_type',''))} "
+                f"· {esc(o.get('plan_name',''))} · {esc(o.get('amount',0))} MMK · <b>{esc(o.get('status',''))}</b>"
             )
-        edit_markdown_safe(
+        text = (
+            f"📋 <b>အော်ဒါများ</b> (<code>{user_id}</code> · စုစုပေါင်း {len(orders)})\n"
+            "<blockquote>" + "\n".join(items) + "</blockquote>"
+        )
+        edit_safe(
             bot,
             call.message.chat.id,
             call.message.message_id,
-            "\n".join(lines),
+            text,
             reply_markup=markup,
         )
 
@@ -536,10 +559,11 @@ ID:          `{user_id}`
         bot.answer_callback_query(call.id)
         bot.clear_step_handler_by_chat_id(call.message.chat.id)
         sheets.set_user_state(call.message.chat.id, "admin_broadcast", {})
-        bot.send_message(
+        send_safe(
+            bot,
             call.message.chat.id,
-            "📢 *ကြေညာစာပေးပို့ရန်*\n\nသုံးစွဲသူအားလုံးထံ ပေးပို့လိုသော စာသားကို ရိုက်ထည့်ပို့ပါ (သို့မဟုတ် `❌ ပယ်ဖျက်မည်` ပို့ပါ) -",
-            parse_mode="Markdown",
+            "📢 <b>ကြေညာစာပေးပို့ရန်</b>\n\n"
+            "သုံးစွဲသူအားလုံးထံ ပေးပို့လိုသော စာသားကို ရိုက်ထည့်ပို့ပါ (သို့မဟုတ် <code>❌ ပယ်ဖျက်မည်</code> ပို့ပါ) —",
         )
 
     # ── Coupons ───────────────────────────────────────────────────────────────
@@ -551,11 +575,11 @@ ID:          `{user_id}`
         bot.answer_callback_query(call.id)
         coupons = sheets.get_all_coupons()
         from lib.bot_helpers import admin_coupons_keyboard
-        bot.edit_message_text(
-            f"🎟️ *Coupon များ* (စုစုပေါင်း {len(coupons)})",
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
+        edit_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
+            f"🎟️ <b>Coupon များ</b> (စုစုပေါင်း {len(coupons)})",
             reply_markup=admin_coupons_keyboard(coupons),
         )
 
@@ -566,13 +590,13 @@ ID:          `{user_id}`
         bot.answer_callback_query(call.id)
         bot.clear_step_handler_by_chat_id(call.message.chat.id)
         sheets.set_user_state(call.message.chat.id, "admin_coupon_new", {})
-        bot.send_message(
+        send_safe(
+            bot,
             call.message.chat.id,
-            "🎟️ *Coupon အသစ် ဖန်တီးရန်*\n\n"
-            "အောက်ပါပုံစံအတိုင်း အချက်အလက် ပေးပို့ပါ -\n"
-            "`CODE PRODUCT PLAN_NAME DAYS MAX_USES`\n\n"
-            "ဥပမာ -\n`GIFT2026 ZOOM Zoom-Pro 30 5`",
-            parse_mode="Markdown",
+            "🎟️ <b>Coupon အသစ် ဖန်တီးရန်</b>\n\n"
+            "အောက်ပါပုံစံအတိုင်း အချက်အလက် ပေးပို့ပါ —\n"
+            "<code>CODE PRODUCT PLAN_NAME DAYS MAX_USES</code>\n\n"
+            "ဥပမာ —\n<code>GIFT2026 ZOOM Zoom-Pro 30 5</code>",
         )
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("admin_coupon_toggle_"))
@@ -587,11 +611,11 @@ ID:          `{user_id}`
         bot.answer_callback_query(call.id, f"{code} -> {'ဖွင့်ထားသည်' if new_state else 'ပိတ်ထားသည်'}")
         coupons = sheets.get_all_coupons()
         from lib.bot_helpers import admin_coupons_keyboard
-        edit_markdown_safe(
+        edit_safe(
             bot,
             call.message.chat.id,
             call.message.message_id,
-            f"🎟️ *Coupon များ* (စုစုပေါင်း {len(coupons)})",
+            f"🎟️ <b>Coupon များ</b> (စုစုပေါင်း {len(coupons)})",
             reply_markup=admin_coupons_keyboard(coupons),
         )
 
@@ -609,13 +633,14 @@ ID:          `{user_id}`
         bot.answer_callback_query(call.id)
         is_act = str(coupon.get("is_active", "")).upper() == "TRUE"
         text = (
-            f"🎟️ *Coupon* `{sanitize_code(coupon['code'])}`\n"
-            f"━━━━━━━━━━━━━━━━━━━\n"
-            f"ပစ္စည်း:   {escape_md(coupon.get('product_type',''))}\n"
-            f"Plan:     {escape_md(coupon.get('plan_name',''))}\n"
-            f"ရက်:     {coupon.get('days','')} ရက်\n"
-            f"သုံးပြီး:   {coupon.get('used_count',0)}/{coupon.get('max_uses',1)} ကြိမ်\n"
-            f"အခြေအနေ: {'✅ ဖွင့်ထားသည်' if is_act else '❌ ပိတ်ထားသည်'}"
+            f"🎟️ <b>Coupon</b> <code>{esc(coupon['code'])}</code>\n"
+            "<blockquote>"
+            f"<b>ပစ္စည်း:</b> {esc(coupon.get('product_type',''))}\n"
+            f"<b>Plan:</b> {esc(coupon.get('plan_name',''))}\n"
+            f"<b>ရက်:</b> <code>{esc(coupon.get('days',''))} ရက်</code>\n"
+            f"<b>သုံးပြီး:</b> <code>{esc(coupon.get('used_count',0))}/{esc(coupon.get('max_uses',1))} ကြိမ်</code>\n"
+            f"<b>အခြေအနေ:</b> {'✅ ဖွင့်ထားသည်' if is_act else '❌ ပိတ်ထားသည်'}"
+            "</blockquote>"
         )
         markup = types.InlineKeyboardMarkup(row_width=1)
         markup.add(
@@ -625,7 +650,7 @@ ID:          `{user_id}`
             ),
             types.InlineKeyboardButton("⬅️ နောက်သို့", callback_data="admin_coupons"),
         )
-        edit_markdown_safe(bot, call.message.chat.id, call.message.message_id, text, reply_markup=markup)
+        edit_safe(bot, call.message.chat.id, call.message.message_id, text, reply_markup=markup)
 
     # ── 42-Day Manual Renewals List ───────────────────────────────────────────
 
@@ -645,16 +670,17 @@ ID:          `{user_id}`
         if not active:
             markup = types.InlineKeyboardMarkup()
             markup.add(types.InlineKeyboardButton("⬅️ Admin Panel", callback_data="admin_panel"))
-            bot.edit_message_text(
+            edit_safe(
+                bot,
+                call.message.chat.id,
+                call.message.message_id,
                 "✅ လက်ရှိ 42 ရက် သက်တမ်းတိုးရန် စာရင်း မရှိပါ။",
-                chat_id=call.message.chat.id,
-                message_id=call.message.message_id,
                 reply_markup=markup,
             )
             return
 
         today_mmt = sheets.now_mmt().date()
-        text = f"🔁 *Manual သက်တမ်းတိုး စာရင်း* ({len(active)} ခု)\n\n"
+        text = f"🔁 <b>Manual သက်တမ်းတိုး စာရင်း</b> ({len(active)} ခု)\n\n"
         markup = types.InlineKeyboardMarkup(row_width=1)
 
         for r in active:
@@ -666,14 +692,12 @@ ID:          `{user_id}`
             expiry_str = exp_d.strftime("%Y-%m-%d") if exp_d else str(r.get("expiry_date", ""))[:10]
             nxt_d = sheets.parse_sheet_date(r.get("next_remind_at", ""))
 
-            # Days until expiry (MMT calendar date)
             if exp_d is not None:
                 days_left = (exp_d - today_mmt).days
                 days_label = f"ကျန် {days_left} ရက်" if days_left >= 0 else "ကုန်ဆုံးပြီး"
             else:
                 days_label = "?"
 
-            # Days until next reminder (MMT calendar date)
             if nxt_d is not None:
                 remind_in = (nxt_d - today_mmt).days
                 remind_label = f"နောက် {remind_in} ရက်မှ သတိပေး" if remind_in >= 0 else "ယခု သတိပေးချိန်"
@@ -681,9 +705,11 @@ ID:          `{user_id}`
                 remind_label = "?"
 
             text += (
-                f"👤 @{escape_md(username)} · {escape_md(product)} · {escape_md(plan)}\n"
-                f"   သက်တမ်းကုန်: `{expiry_str}` ({days_label}) | {remind_label}\n"
-                f"   Sub: `{sanitize_code(sub_id)}`\n\n"
+                "<blockquote>"
+                f"👤 @{esc(username)} · <b>{esc(product)}</b> · {esc(plan)}\n"
+                f"📅 သက်တမ်းကုန်: <code>{esc(expiry_str)}</code> ({days_label}) | {remind_label}\n"
+                f"🆔 Sub: <code>{esc(sub_id)}</code>"
+                "</blockquote>\n"
             )
             markup.add(types.InlineKeyboardButton(
                 f"✅ သက်တမ်းတိုးပြီး: {sub_id}",
@@ -692,8 +718,7 @@ ID:          `{user_id}`
 
         markup.add(types.InlineKeyboardButton("⬅️ Admin Panel", callback_data="admin_panel"))
 
-        # May exceed edit limit; send new message
-        send_markdown_safe(
+        send_safe(
             bot,
             call.message.chat.id,
             text,

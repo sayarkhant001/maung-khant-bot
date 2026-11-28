@@ -10,11 +10,13 @@ from lib.messages import (
     ERROR_INVALID_COUPON, ERROR_COUPON_CLAIMED,
     SUCCESS_COUPON_CLAIMED, ERROR_GENERIC
 )
-from lib.bot_helpers import back_to_main, escape_md, sanitize_code, send_markdown_safe
+from lib.bot_helpers import back_to_main, esc, send_safe, edit_safe, guard_maintenance
 
 
 def process_coupon_message(bot: telebot.TeleBot, message: types.Message):
     """Redeem coupon sent by user (serverless-safe, clears awaiting_coupon state)."""
+    if guard_maintenance(bot, message.chat.id, message.from_user.id):
+        return
     try:
         sheets.clear_user_state(message.chat.id)
     except Exception:
@@ -24,7 +26,8 @@ def process_coupon_message(bot: telebot.TeleBot, message: types.Message):
     user_id = message.from_user.id
 
     if not code:
-        bot.send_message(
+        send_safe(
+            bot,
             message.chat.id,
             "❌ မှန်ကန်သော Coupon Code ကို ပေးပို့ပေးပါ။",
             reply_markup=back_to_main(),
@@ -34,11 +37,7 @@ def process_coupon_message(bot: telebot.TeleBot, message: types.Message):
     coupon = sheets.get_coupon(code)
 
     if not coupon or str(coupon.get("is_active", "")).upper() != "TRUE":
-        bot.send_message(
-            message.chat.id, ERROR_INVALID_COUPON,
-            parse_mode="Markdown",
-            reply_markup=back_to_main(),
-        )
+        send_safe(bot, message.chat.id, ERROR_INVALID_COUPON, reply_markup=back_to_main())
         return
 
     # Check expiry
@@ -47,33 +46,21 @@ def process_coupon_message(bot: telebot.TeleBot, message: types.Message):
         try:
             exp = datetime.strptime(str(exp_str), "%Y-%m-%d %H:%M:%S")
             if datetime.utcnow() > exp:
-                bot.send_message(
-                    message.chat.id, ERROR_INVALID_COUPON,
-                    parse_mode="Markdown",
-                    reply_markup=back_to_main(),
-                )
+                send_safe(bot, message.chat.id, ERROR_INVALID_COUPON, reply_markup=back_to_main())
                 return
         except Exception:
             pass
 
     # Check if user already used this coupon
     if sheets.has_used_coupon(code, user_id):
-        bot.send_message(
-            message.chat.id, ERROR_COUPON_CLAIMED,
-            parse_mode="Markdown",
-            reply_markup=back_to_main(),
-        )
+        send_safe(bot, message.chat.id, ERROR_COUPON_CLAIMED, reply_markup=back_to_main())
         return
 
     # Check uses limit
     max_uses = int(coupon.get("max_uses", 1) or 1)
     used = int(coupon.get("used_count", 0) or 0)
     if used >= max_uses:
-        bot.send_message(
-            message.chat.id, ERROR_INVALID_COUPON,
-            parse_mode="Markdown",
-            reply_markup=back_to_main(),
-        )
+        send_safe(bot, message.chat.id, ERROR_INVALID_COUPON, reply_markup=back_to_main())
         return
 
     # Activate subscription
@@ -105,25 +92,25 @@ def process_coupon_message(bot: telebot.TeleBot, message: types.Message):
     if isinstance(expiry_date, str) and len(expiry_date) > 10:
         expiry_date = expiry_date[:10]
 
-    bot.send_message(
+    send_safe(
+        bot,
         message.chat.id,
         SUCCESS_COUPON_CLAIMED.format(
-            product=product_type,
-            plan_name=plan_name,
-            expiry_date=expiry_date,
+            product=esc(product_type),
+            plan_name=esc(plan_name),
+            expiry_date=esc(expiry_date),
         ),
-        parse_mode="Markdown",
         reply_markup=back_to_main(),
     )
 
     # Notify admin of coupon use
     try:
-        uname = escape_md(message.from_user.username or str(user_id))
-        send_markdown_safe(
+        uname = esc(message.from_user.username or str(user_id))
+        send_safe(
             bot,
             config.ADMIN_ID,
-            f"🎟️ Coupon `{sanitize_code(code)}` ကို @{uname} မှ အသုံးပြုသွားပါသည်\n"
-            f"📦 {escape_md(product_type)} · {escape_md(plan_name)} · {days} ရက်",
+            f"🎟️ Coupon <code>{esc(code)}</code> ကို @{uname} မှ အသုံးပြုသွားပါသည်\n"
+            f"📦 {esc(product_type)} · {esc(plan_name)} · {days} ရက်",
         )
     except Exception:
         pass
@@ -133,6 +120,8 @@ def register(bot: telebot.TeleBot):
 
     @bot.callback_query_handler(func=lambda c: c.data == "menu_coupon")
     def cb_coupon_menu(call: types.CallbackQuery):
+        if guard_maintenance(bot, call.message.chat.id, call.from_user.id, call.id, call.message.message_id):
+            return
         bot.answer_callback_query(call.id)
         bot.clear_step_handler_by_chat_id(call.message.chat.id)
         try:
@@ -142,10 +131,10 @@ def register(bot: telebot.TeleBot):
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("🏠 ပင်မစာမျက်နှာ", callback_data="menu_home"))
 
-        bot.edit_message_text(
-            "🎟️ *Coupon အသုံးပြုရန်*\n\nသင်၏ Coupon Code ကို ရိုက်ထည့်ပေးပို့ပါ -",
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
+        edit_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
+            "🎟️ <b>Coupon အသုံးပြုရန်</b>\n\nသင်၏ Coupon Code ကို ရိုက်ထည့်ပေးပို့ပါ —",
             reply_markup=markup,
         )

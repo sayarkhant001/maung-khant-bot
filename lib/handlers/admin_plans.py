@@ -1,5 +1,5 @@
 """
-Admin: Plans Management (Zoom & Canva) — serverless-safe via user_states
+Admin: Dynamic Plans Management (registry-driven) — serverless-safe via user_states
 - View all plans
 - Add a new plan (wizard)
 - Edit plan price/days/status
@@ -8,8 +8,8 @@ Admin: Plans Management (Zoom & Canva) — serverless-safe via user_states
 import telebot
 from telebot import types
 
-from lib import sheets, config
-from lib.bot_helpers import escape_md, sanitize_code, edit_markdown_safe, send_markdown_safe
+from lib import sheets, config, products
+from lib.bot_helpers import esc, edit_safe, send_safe
 
 
 def is_admin(uid):
@@ -26,9 +26,9 @@ def handle_plan_add_step(bot: telebot.TeleBot, message: types.Message, state_dat
     product = state_data.get("product", "zoom")
     data = dict(state_data.get("data") or {})
     prompts = {
-        1: ("name", "*အဆင့် ၂/၄* — ရောင်းဈေး (MMK) ရိုက်ထည့်ပါ -", 2),
-        2: ("price", "*အဆင့် ၃/၄* — အရင်းဈေး / Buying Price (MMK) ရိုက်ထည့်ပါ -", 3),
-        3: ("buying_price", "*အဆင့် ၄/၄* — သက်တမ်း ရက်အရေအတွက် ထည့်သွင်းပါ -", 4),
+        1: ("name", "<b>အဆင့် ၂/၄</b> — ရောင်းဈေး (MMK) ရိုက်ထည့်ပါ —", 2),
+        2: ("price", "<b>အဆင့် ၃/၄</b> — အရင်းဈေး / Buying Price (MMK) ရိုက်ထည့်ပါ —", 3),
+        3: ("buying_price", "<b>အဆင့် ၄/၄</b> — သက်တမ်း ရက်အရေအတွက် ထည့်သွင်းပါ —", 4),
     }
     if step in prompts:
         field, next_prompt, next_step = prompts[step]
@@ -39,13 +39,14 @@ def handle_plan_add_step(bot: telebot.TeleBot, message: types.Message, state_dat
             {"product": product, "step": next_step, "data": data},
             row_idx=row_idx,
         )
-        bot.send_message(message.chat.id, next_prompt, parse_mode="Markdown", reply_markup=_cancel_kb())
+        send_safe(bot, message.chat.id, next_prompt, reply_markup=_cancel_kb())
     elif step == 4:
         data["days"] = (message.text or "").strip()
         sheets.clear_user_state(message.chat.id, row_idx=row_idx)
         try:
-            ws = sheets.get_sheet(f"{product}_plans")
-            headers = sheets.SHEET_SCHEMAS[f"{product}_plans"]
+            sheet_name = products.get_plan_sheet_name(product)
+            ws = sheets.get_sheet(sheet_name)
+            headers = sheets.SHEET_SCHEMAS.get(sheet_name) or sheets.SHEET_SCHEMAS["zoom_plans"]
             existing = sheets._sheet_to_dicts(ws)
             new_id = str(max([int(p.get("id", 0) or 0) for p in existing] + [0]) + 1)
             sort_order = str(len(existing) + 1)
@@ -58,13 +59,13 @@ def handle_plan_add_step(bot: telebot.TeleBot, message: types.Message, state_dat
                 "buying_price": data["buying_price"],
                 "status": "active",
                 "sort_order": sort_order,
-                "requires_email": "TRUE",
+                "requires_email": "TRUE" if products.requires_email(product) else "FALSE",
             })
             ws.append_row([row[h] for h in headers])
-            send_markdown_safe(
+            send_safe(
                 bot,
                 message.chat.id,
-                f"✅ *{escape_md(data['name'])}* ထည့်သွင်းပြီးပါပြီ!\nID: `{new_id}` · {escape_md(data['days'])} ရက် · {escape_md(data['price'])} MMK",
+                f"✅ <b>{esc(data['name'])}</b> ထည့်သွင်းပြီးပါပြီ!\nID: <code>{esc(new_id)}</code> · {esc(data['days'])} ရက် · {esc(data['price'])} MMK",
                 reply_markup=types.ReplyKeyboardRemove(),
             )
         except Exception as e:
@@ -81,18 +82,19 @@ def handle_plan_edit_save(bot: telebot.TeleBot, message: types.Message, state_da
     field = state_data.get("field")
     value = (message.text or "").strip()
     try:
-        ws = sheets.get_sheet(f"{product}_plans")
-        headers = sheets.SHEET_SCHEMAS[f"{product}_plans"]
+        sheet_name = products.get_plan_sheet_name(product)
+        ws = sheets.get_sheet(sheet_name)
+        headers = sheets.SHEET_SCHEMAS.get(sheet_name) or sheets.SHEET_SCHEMAS["zoom_plans"]
         plan_row = sheets._find_row(ws, "id", plan_id, headers)
         if not plan_row or field not in headers:
             bot.send_message(message.chat.id, "❌ Plan သို့မဟုတ် Field မတွေ့ပါ။", reply_markup=types.ReplyKeyboardRemove())
             return
         col = headers.index(field) + 1
         ws.update_cell(plan_row, col, value)
-        send_markdown_safe(
+        send_safe(
             bot,
             message.chat.id,
-            f"✅ *{escape_md(field)}* ကို `{sanitize_code(value)}` သို့ ပြင်ဆင်ပြီးပါပြီ။",
+            f"✅ <b>{esc(field)}</b> ကို <code>{esc(value)}</code> သို့ ပြင်ဆင်ပြီးပါပြီ။",
             reply_markup=types.ReplyKeyboardRemove(),
         )
     except Exception as e:
@@ -109,57 +111,64 @@ def register(bot: telebot.TeleBot):
             return
         bot.answer_callback_query(call.id)
         markup = types.InlineKeyboardMarkup(row_width=1)
-        markup.add(
-            types.InlineKeyboardButton("🎥 Zoom Plan များ",  callback_data="plans_zoom"),
-            types.InlineKeyboardButton("🎨 Canva Plan များ", callback_data="plans_canva"),
-        )
+        for spec in products.get_manageable_products():
+            markup.add(
+                types.InlineKeyboardButton(
+                    f"{spec.emoji} {spec.name} Plan များ",
+                    callback_data=f"plans_{spec.slug}",
+                )
+            )
         markup.add(types.InlineKeyboardButton("⬅️ Admin Panel", callback_data="admin_panel"))
-        edit_markdown_safe(
+        edit_safe(
             bot,
             call.message.chat.id,
             call.message.message_id,
-            "📦 *Plan စီမံခန့်ခွဲမှု*\n\nဝန်ဆောင်မှု ရွေးချယ်ပါ -",
+            "📦 <b>Plan စီမံခန့်ခွဲမှု</b>\n\nဝန်ဆောင်မှု ရွေးချယ်ပါ —",
             reply_markup=markup,
         )
 
     # ── List Plans ───────────────────────────────────────────────────────────
 
-    @bot.callback_query_handler(func=lambda c: c.data in ("plans_zoom", "plans_canva"))
+    @bot.callback_query_handler(
+        func=lambda c: bool(c.data and c.data.startswith("plans_") and products.get_product(c.data[len("plans_"):]))
+    )
     def cb_list_plans(call: types.CallbackQuery):
         if not is_admin(call.from_user.id):
             return
         bot.answer_callback_query(call.id)
-        product = "zoom" if call.data == "plans_zoom" else "canva"
+        product = call.data[len("plans_"):]
         _show_plans(bot, call.message.chat.id, product, call.message.message_id)
 
     def _show_plans(bot, chat_id, product, edit_id=None):
-        sheet_name = f"{product}_plans"
+        spec = products.get_product(product)
+        sheet_name = spec.sheet_name if spec else products.get_plan_sheet_name(product)
         plans = sheets._sheet_to_dicts(sheets.get_sheet(sheet_name))
-        emoji = "🎥" if product == "zoom" else "🎨"
-        label = "Zoom" if product == "zoom" else "Canva"
+        emoji = spec.emoji if spec else products.get_product_icon(product)
+        label = spec.name if spec else str(product).title()
+        slug = spec.slug if spec else str(product).lower()
 
         markup = types.InlineKeyboardMarkup(row_width=2)
-        text = f"{emoji} *{label} Plan များ* (စုစုပေါင်း {len(plans)})\n\n"
+        text = f"{emoji} <b>{esc(label)} Plan များ</b> (စုစုပေါင်း {len(plans)})\n\n"
 
         for p in sorted(plans, key=lambda x: int(x.get("sort_order") or 99)):
             status_icon = "✅" if str(p.get("status", "")).lower() == "active" else "❌"
             price_val = int(float(str(p.get("price") or 0).replace(",", "")))
             text += (
-                f"{status_icon} *{escape_md(p.get('name', ''))}*\n"
-                f"   {p.get('days', '')} ရက် · {price_val:,} MMK\n"
+                f"{status_icon} <b>{esc(p.get('name', ''))}</b>\n"
+                f"   <code>{esc(p.get('days', ''))}</code> ရက် · <code>{price_val:,} MMK</code>\n"
             )
             markup.row(
-                types.InlineKeyboardButton("✏️ ပြင်မည်", callback_data=f"plan_edit_{product}_{p['id']}"),
-                types.InlineKeyboardButton("🗑️ ဖျက်မည်", callback_data=f"plan_del_{product}_{p['id']}"),
+                types.InlineKeyboardButton("✏️ ပြင်မည်", callback_data=f"plan_edit_{slug}_{p['id']}"),
+                types.InlineKeyboardButton("🗑️ ဖျက်မည်", callback_data=f"plan_del_{slug}_{p['id']}"),
             )
 
-        markup.add(types.InlineKeyboardButton("➕ Plan အသစ်ထည့်မည်", callback_data=f"plan_add_{product}"))
+        markup.add(types.InlineKeyboardButton("➕ Plan အသစ်ထည့်မည်", callback_data=f"plan_add_{slug}"))
         markup.add(types.InlineKeyboardButton("⬅️ Plan မီနူး", callback_data="admin_plans"))
 
         if edit_id:
-            edit_markdown_safe(bot, chat_id, edit_id, text, reply_markup=markup)
+            edit_safe(bot, chat_id, edit_id, text, reply_markup=markup)
         else:
-            send_markdown_safe(bot, chat_id, text, reply_markup=markup)
+            send_safe(bot, chat_id, text, reply_markup=markup)
 
     # ── Delete Plan ───────────────────────────────────────────────────────────
 
@@ -175,10 +184,10 @@ def register(bot: telebot.TeleBot):
             types.InlineKeyboardButton("✅ ဖျက်မည်", callback_data=f"plan_del_confirm_{product}_{plan_id}"),
             types.InlineKeyboardButton("❌ မဖျက်ပါ", callback_data=f"plans_{product}"),
         )
-        bot.send_message(
+        send_safe(
+            bot,
             call.message.chat.id,
-            f"⚠️ *{escape_md(product)}* ထဲမှ Plan `{sanitize_code(plan_id)}` ကို ဖျက်မည်လား?\nပြန်ယူ၍ မရနိုင်ပါ။",
-            parse_mode="Markdown",
+            f"⚠️ <b>{esc(product)}</b> ထဲမှ Plan <code>{esc(plan_id)}</code> ကို ဖျက်မည်လား?\nပြန်ယူ၍ မရနိုင်ပါ။",
             reply_markup=markup,
         )
 
@@ -190,12 +199,13 @@ def register(bot: telebot.TeleBot):
         product, plan_id = parts[0], parts[1]
         bot.answer_callback_query(call.id)
         try:
-            ws = sheets.get_sheet(f"{product}_plans")
-            headers = sheets.SHEET_SCHEMAS[f"{product}_plans"]
+            sheet_name = products.get_plan_sheet_name(product)
+            ws = sheets.get_sheet(sheet_name)
+            headers = sheets.SHEET_SCHEMAS.get(sheet_name) or sheets.SHEET_SCHEMAS["zoom_plans"]
             row_idx = sheets._find_row(ws, "id", plan_id, headers)
             if row_idx:
                 ws.delete_rows(row_idx)
-                bot.send_message(call.message.chat.id, f"✅ Plan `{sanitize_code(plan_id)}` ကို ဖျက်ပြီးပါပြီ။", parse_mode="Markdown")
+                send_safe(bot, call.message.chat.id, f"✅ Plan <code>{esc(plan_id)}</code> ကို ဖျက်ပြီးပါပြီ။")
             else:
                 bot.send_message(call.message.chat.id, "❌ Plan မတွေ့ပါ။")
         except Exception as e:
@@ -212,7 +222,7 @@ def register(bot: telebot.TeleBot):
         product, plan_id = parts[0], parts[1]
         bot.answer_callback_query(call.id)
 
-        ws = sheets.get_sheet(f"{product}_plans")
+        ws = sheets.get_sheet(products.get_plan_sheet_name(product))
         plans = sheets._sheet_to_dicts(ws)
         plan = next((p for p in plans if str(p.get("id")) == str(plan_id)), None)
         if not plan:
@@ -228,14 +238,16 @@ def register(bot: telebot.TeleBot):
             types.InlineKeyboardButton("⬅️ နောက်သို့",          callback_data=f"plans_{product}"),
         )
         price_val = int(float(str(plan.get("price") or 0).replace(",", "")))
-        send_markdown_safe(
+        send_safe(
             bot,
             call.message.chat.id,
-            f"✏️ *Plan ပြင်ဆင်ရန်*\n\n"
-            f"အမည်:     {escape_md(plan.get('name'))}\n"
-            f"ရက်:      {plan.get('days')} ရက်\n"
-            f"ဈေး:      {price_val:,} MMK\n"
-            f"အခြေအနေ: {escape_md(plan.get('status') or 'inactive')}",
+            "✏️ <b>Plan ပြင်ဆင်ရန်</b>\n"
+            "<blockquote>"
+            f"<b>အမည်:</b> {esc(plan.get('name'))}\n"
+            f"<b>ရက်:</b> <code>{esc(plan.get('days'))} ရက်</code>\n"
+            f"<b>ဈေး:</b> <code>{price_val:,} MMK</code>\n"
+            f"<b>အခြေအနေ:</b> {esc(plan.get('status') or 'inactive')}"
+            "</blockquote>",
             reply_markup=markup,
         )
 
@@ -246,8 +258,9 @@ def register(bot: telebot.TeleBot):
         parts = call.data.replace("plan_toggle_", "").split("_", 1)
         product, plan_id = parts[0], parts[1]
         bot.answer_callback_query(call.id)
-        ws = sheets.get_sheet(f"{product}_plans")
-        headers = sheets.SHEET_SCHEMAS[f"{product}_plans"]
+        sheet_name = products.get_plan_sheet_name(product)
+        ws = sheets.get_sheet(sheet_name)
+        headers = sheets.SHEET_SCHEMAS.get(sheet_name) or sheets.SHEET_SCHEMAS["zoom_plans"]
         plans = sheets._sheet_to_dicts(ws)
         plan = next((p for p in plans if str(p.get("id")) == str(plan_id)), None)
         if not plan:
@@ -257,7 +270,7 @@ def register(bot: telebot.TeleBot):
         row_idx = sheets._find_row(ws, "id", plan_id, headers)
         col = headers.index("status") + 1
         ws.update_cell(row_idx, col, new_status)
-        bot.send_message(call.message.chat.id, f"✅ Plan အခြေအနေ → *{new_status}*", parse_mode="Markdown")
+        send_safe(bot, call.message.chat.id, f"✅ Plan အခြေအနေ → <b>{esc(new_status)}</b>")
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("plan_field_"))
     def cb_plan_field(call: types.CallbackQuery):
@@ -294,10 +307,12 @@ def register(bot: telebot.TeleBot):
             "admin_plan_add",
             {"product": product, "step": 1, "data": {}},
         )
-        bot.send_message(
+        spec = products.get_product(product)
+        title = spec.name if spec else product.title()
+        send_safe(
+            bot,
             call.message.chat.id,
-            f"➕ *{product.title()} Plan အသစ်ထည့်ရန်*\n\n*အဆင့် ၁/၄* — Plan အမည် ရိုက်ထည့်ပါ -",
-            parse_mode="Markdown",
+            f"➕ <b>{esc(title)} Plan အသစ်ထည့်ရန်</b>\n\n<b>အဆင့် ၁/၄</b> — Plan အမည် ရိုက်ထည့်ပါ —",
             reply_markup=_cancel_kb(),
         )
 

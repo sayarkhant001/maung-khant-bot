@@ -6,10 +6,13 @@ from telebot import types
 
 from lib import sheets, config
 from lib.messages import (
-    WELCOME_MESSAGE, MAIN_MENU_TEXT, MY_SUBSCRIPTIONS_HEADER,
-    NO_SUBSCRIPTIONS, SUPPORT_MESSAGE, ERROR_GENERIC
+    format_welcome_message, MAIN_MENU_TEXT, MY_SUBSCRIPTIONS_HEADER,
+    NO_SUBSCRIPTIONS, SUPPORT_MESSAGE, ERROR_GENERIC, BLOCKED_USER_MESSAGE
 )
-from lib.bot_helpers import main_menu_keyboard, back_to_main, format_subscription, edit_markdown_safe
+from lib.bot_helpers import (
+    main_menu_keyboard, back_to_main, format_subscription,
+    esc, send_safe, edit_safe, guard_maintenance
+)
 
 
 def register(bot: telebot.TeleBot):
@@ -28,26 +31,31 @@ def register(bot: telebot.TeleBot):
             )
             db_user = sheets.get_user(user.id)
             if db_user and str(db_user.get("is_blocked", "")).upper() == "TRUE":
-                bot.send_message(message.chat.id, "🚫 သင်၏ Account ကို ပိတ်ထားပါသည်။ Support ကို ဆက်သွယ်ပေးပါ။")
+                send_safe(bot, message.chat.id, BLOCKED_USER_MESSAGE)
                 return
-        except Exception as e:
+        except Exception:
             pass  # Non-critical — still show welcome
 
-        bot.send_message(
+        if guard_maintenance(bot, message.chat.id, user.id):
+            return
+
+        send_safe(
+            bot,
             message.chat.id,
-            WELCOME_MESSAGE,
-            parse_mode="Markdown",
+            format_welcome_message(),
             reply_markup=main_menu_keyboard(),
         )
 
     @bot.callback_query_handler(func=lambda c: c.data == "menu_home")
     def cb_home(call: types.CallbackQuery):
+        if guard_maintenance(bot, call.message.chat.id, call.from_user.id, call.id, call.message.message_id):
+            return
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(
+        edit_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
             MAIN_MENU_TEXT,
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
             reply_markup=main_menu_keyboard(),
         )
         bot.clear_step_handler_by_chat_id(call.message.chat.id)
@@ -58,6 +66,8 @@ def register(bot: telebot.TeleBot):
 
     @bot.callback_query_handler(func=lambda c: c.data == "menu_my_subs")
     def cb_my_subs(call: types.CallbackQuery):
+        if guard_maintenance(bot, call.message.chat.id, call.from_user.id, call.id, call.message.message_id):
+            return
         bot.answer_callback_query(call.id)
         try:
             subs = sheets.get_user_subscriptions(call.from_user.id)
@@ -66,26 +76,24 @@ def register(bot: telebot.TeleBot):
             return
 
         if not subs:
-            bot.edit_message_text(
+            edit_safe(
+                bot,
+                call.message.chat.id,
+                call.message.message_id,
                 NO_SUBSCRIPTIONS,
-                chat_id=call.message.chat.id,
-                message_id=call.message.message_id,
-                parse_mode="Markdown",
                 reply_markup=back_to_main(),
             )
             return
 
-        text = MY_SUBSCRIPTIONS_HEADER + "\n\n"
-        for sub in subs:
-            text += format_subscription(sub) + "\n"
-            text += "─────────────────\n"
+        blocks = [f"<blockquote>{format_subscription(sub).strip()}</blockquote>" for sub in subs]
+        text = MY_SUBSCRIPTIONS_HEADER + "\n\n" + "\n".join(blocks)
 
         markup = types.InlineKeyboardMarkup()
         markup.add(
             types.InlineKeyboardButton("🔄 သက်တမ်းတိုးမည်", callback_data="menu_buy"),
             types.InlineKeyboardButton("🏠 ပင်မစာမျက်နှာ", callback_data="menu_home"),
         )
-        edit_markdown_safe(
+        edit_safe(
             bot,
             call.message.chat.id,
             call.message.message_id,
@@ -95,11 +103,13 @@ def register(bot: telebot.TeleBot):
 
     @bot.callback_query_handler(func=lambda c: c.data == "menu_support")
     def cb_support(call: types.CallbackQuery):
+        if guard_maintenance(bot, call.message.chat.id, call.from_user.id, call.id, call.message.message_id):
+            return
         bot.answer_callback_query(call.id)
-        bot.edit_message_text(
-            SUPPORT_MESSAGE.format(support_username=config.SUPPORT_USERNAME),
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown",
+        edit_safe(
+            bot,
+            call.message.chat.id,
+            call.message.message_id,
+            SUPPORT_MESSAGE.format(support_username=esc(config.SUPPORT_USERNAME)),
             reply_markup=back_to_main(),
         )

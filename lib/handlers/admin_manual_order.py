@@ -7,9 +7,9 @@ import telebot
 from telebot import types
 from datetime import datetime, timedelta
 
-from lib import sheets, config
+from lib import sheets, config, products
 from lib.messages import MANUAL_ORDER_CREATED, ERROR_GENERIC
-from lib.bot_helpers import admin_main_keyboard, escape_md, sanitize_code, send_markdown_safe
+from lib.bot_helpers import admin_main_keyboard, esc, send_safe
 
 
 def is_admin(user_id: int) -> bool:
@@ -50,31 +50,33 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
             {"step": "product", "data": s},
             row_idx=row_idx,
         )
-        display = f"@{escape_md(user['username'])}" if user and user.get("username") else f"ID:{user_id}"
-        send_markdown_safe(
+        display = f"@{esc(user['username'])}" if user and user.get("username") else f"ID:{user_id}"
+        send_safe(
             bot,
             message.chat.id,
-            f"✅ ဝယ်သူ: *{display}*\n\n📋 *အဆင့် ၂/၅* — *ဝန်ဆောင်မှု အမျိုးအစား* ရွေးချယ်ပါ -",
+            f"✅ ဝယ်သူ: <b>{display}</b>\n\n📋 <b>အဆင့် ၂/၅</b> — <b>ဝန်ဆောင်မှု အမျိုးအစား</b> ရွေးချယ်ပါ —",
             reply_markup=_product_markup(),
         )
 
     elif step == "product":
-        product = text.upper()
-        if product not in ("ZOOM", "CANVA"):
-            bot.send_message(message.chat.id, "❌ ZOOM သို့မဟုတ် CANVA ကို ရွေးချယ်ပါ", reply_markup=_product_markup())
+        spec = products.get_product(text)
+        manageable = {p.code for p in products.get_manageable_products()}
+        if not spec or spec.code not in manageable:
+            valid_list = " / ".join(sorted(manageable))
+            bot.send_message(message.chat.id, f"❌ {valid_list} တစ်ခုခုကို ရွေးချယ်ပါ", reply_markup=_product_markup())
             return
 
-        s["product_type"] = product
+        s["product_type"] = spec.code
         sheets.set_user_state(
             message.chat.id,
             "admin_manual_order",
             {"step": "plan", "data": s},
             row_idx=row_idx,
         )
-        send_markdown_safe(
+        send_safe(
             bot,
             message.chat.id,
-            f"✅ ဝန်ဆောင်မှု: *{product}*\n\n📋 *အဆင့် ၃/၅* — *Plan အမည်* ရိုက်ထည့်ပါ\n_(ဥပမာ - Zoom 1 Month, Canva 1 Year)_",
+            f"✅ ဝန်ဆောင်မှု: <b>{esc(spec.code)}</b>\n\n📋 <b>အဆင့် ၃/၅</b> — <b>Plan အမည်</b> ရိုက်ထည့်ပါ\n<i>(ဥပမာ — Zoom 1 Month, Canva 1 Year)</i>",
             reply_markup=_cancel_markup(),
         )
 
@@ -86,10 +88,10 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
             {"step": "days", "data": s},
             row_idx=row_idx,
         )
-        send_markdown_safe(
+        send_safe(
             bot,
             message.chat.id,
-            f"✅ Plan: *{escape_md(text)}*\n\n📋 *အဆင့် ၄/၅* — သက်တမ်း *ရက်အရေအတွက်* ရိုက်ထည့်ပါ\n_(ဥပမာ - 30, 365)_",
+            f"✅ Plan: <b>{esc(text)}</b>\n\n📋 <b>အဆင့် ၄/၅</b> — သက်တမ်း <b>ရက်အရေအတွက်</b> ရိုက်ထည့်ပါ\n<i>(ဥပမာ — 30, 365)</i>",
             reply_markup=_cancel_markup(),
         )
 
@@ -109,12 +111,12 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
             {"step": "delivery", "data": s},
             row_idx=row_idx,
         )
-        bot.send_message(
+        send_safe(
+            bot,
             message.chat.id,
-            f"✅ သက်တမ်း: *{days} ရက်*\n\n"
-            f"📋 *အဆင့် ၅/၅* — ဝယ်သူထံ ပေးပို့မည့် *Account / Invite Link* ရိုက်ထည့်ပါ\n"
-            f"_(မထည့်လိုပါက `-` ဟု ရိုက်ပို့ပါ)_",
-            parse_mode="Markdown",
+            f"✅ သက်တမ်း: <b>{days} ရက်</b>\n\n"
+            f"📋 <b>အဆင့် ၅/၅</b> — ဝယ်သူထံ ပေးပို့မည့် <b>Account / Invite Link</b> ရိုက်ထည့်ပါ\n"
+            f"<i>(မထည့်လိုပါက <code>-</code> ဟု ရိုက်ပို့ပါ)</i>",
             reply_markup=_cancel_markup(),
         )
 
@@ -134,19 +136,19 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
         markup.add("🔁 အတည်ပြု + 42 ရက် Renewal မှတ်မည်")
         markup.add("❌ ပယ်ဖျက်မည်")
 
-        send_markdown_safe(
+        send_safe(
             bot,
             message.chat.id,
-            f"📋 *Manual အော်ဒါ အတည်ပြုရန်*\n"
-            f"━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 ဝယ်သူ:   @{escape_md(s.get('username') or str(s['user_id']))}\n"
-            f"📦 ပစ္စည်း:   {escape_md(s['product_type'])}\n"
-            f"📄 Plan:     {escape_md(s['plan_name'])}\n"
-            f"⏳ ရက်:      {s['days']} ရက်\n"
-            f"📅 ကုန်မည့်နေ့: {expiry}\n"
-            f"🔑 Delivery: {escape_md('(မရှိ)' if not delivery else delivery[:40])}\n"
-            f"━━━━━━━━━━━━━━━━━━━\n\n"
-            f"42 ရက်တိုင်း ကိုယ်တိုင်သက်တမ်းတိုးရန် သတိပေးချက် လိုအပ်ပါက *42 ရက် Renewal* ကို ရွေးချယ်ပါ။",
+            f"📋 <b>Manual အော်ဒါ အတည်ပြုရန်</b>\n"
+            "<blockquote>"
+            f"👤 <b>ဝယ်သူ:</b> @{esc(s.get('username') or str(s['user_id']))}\n"
+            f"📦 <b>ပစ္စည်း:</b> {esc(s['product_type'])}\n"
+            f"📄 <b>Plan:</b> {esc(s['plan_name'])}\n"
+            f"⏳ <b>ရက်:</b> {s['days']} ရက်\n"
+            f"📅 <b>ကုန်မည့်နေ့:</b> <code>{expiry}</code>\n"
+            f"🔑 <b>Delivery:</b> {esc('(မရှိ)' if not delivery else delivery[:40])}"
+            "</blockquote>\n\n"
+            "42 ရက်တိုင်း ကိုယ်တိုင်သက်တမ်းတိုးရန် သတိပေးချက် လိုအပ်ပါက <b>42 ရက် Renewal</b> ကို ရွေးချယ်ပါ။",
             reply_markup=markup,
         )
 
@@ -174,27 +176,29 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
 
         expiry = str(sub.get("expiry_date", ""))[:10]
         order_id_ref = sub.get("order_id") or sub["id"]
-        renewal_note = "\n🔁 *42 ရက် သက်တမ်းတိုး သတိပေးချက် ဖွင့်ပြီးပါပြီ။*" if needs_renewal else ""
+        renewal_note = "\n🔁 <b>42 ရက် သက်တမ်းတိုး သတိပေးချက် ဖွင့်ပြီးပါပြီ။</b>" if needs_renewal else ""
 
-        bot.send_message(
+        send_safe(
+            bot,
             message.chat.id,
-            f"✅ Manual Subscription ဖန်တီးပြီးပါပြီ!\n"
-            f"🆔 Order ID: `{order_id_ref}`\n🔑 Sub ID: `{sub['id']}`\n📅 သက်တမ်းကုန်: {expiry}{renewal_note}",
-            parse_mode="Markdown",
+            "✅ <b>Manual Subscription ဖန်တီးပြီးပါပြီ!</b>\n"
+            f"🆔 <b>Order ID:</b> <code>{esc(order_id_ref)}</code>\n"
+            f"🔑 <b>Sub ID:</b> <code>{esc(sub['id'])}</code>\n"
+            f"📅 <b>သက်တမ်းကုန်:</b> <code>{esc(expiry)}</code>{renewal_note}",
             reply_markup=types.ReplyKeyboardRemove(),
         )
 
         try:
             delivery_text = s.get("key_or_link", "")
             customer_msg = MANUAL_ORDER_CREATED.format(
-                order_id=order_id_ref,
-                product=escape_md(s["product_type"]),
-                plan_name=escape_md(s["plan_name"]),
-                expiry=expiry,
+                order_id=esc(order_id_ref),
+                product=esc(s["product_type"]),
+                plan_name=esc(s["plan_name"]),
+                expiry=esc(expiry),
             )
             if delivery_text:
-                customer_msg += f"\n\n📦 *သင်၏ အသုံးပြုရန် အချက်အလက် -*\n`{sanitize_code(delivery_text)}`"
-            send_markdown_safe(bot, int(s["chat_id"]), customer_msg)
+                customer_msg += f"\n\n📦 <b>သင်၏ အသုံးပြုရန် အချက်အလက် —</b>\n<code>{esc(delivery_text)}</code>"
+            send_safe(bot, int(s["chat_id"]), customer_msg)
 
             try:
                 import io as _io
@@ -215,8 +219,8 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
                 bot.send_photo(
                     int(s["chat_id"]),
                     _io.BytesIO(receipt_png),
-                    caption="🧾 *သင်၏ တရားဝင် ငွေလက်ခံဖြတ်ပိုင်း (Receipt)*\nKhant Digital Products • @KhantsManagerBot",
-                    parse_mode="Markdown",
+                    caption="🧾 <b>သင်၏ တရားဝင် ငွေလက်ခံဖြတ်ပိုင်း (Receipt)</b>\nKhant Digital Products • @KhantsManagerBot",
+                    parse_mode="HTML",
                 )
             except Exception as _re:
                 print(f"Receipt error: {_re}")
@@ -236,11 +240,11 @@ def handle_renewal_expiry_input(bot: telebot.TeleBot, message: types.Message, st
         sheets.clear_user_state(message.chat.id, row_idx=row_idx)
         sheets.update_manual_renewal_expiry(sub_id, new_expiry + " 00:00:00")
         sheets.mark_manual_renewal_reminded(sub_id)
-        bot.send_message(
+        send_safe(
+            bot,
             message.chat.id,
-            f"✅ `{sanitize_code(sub_id)}` သက်တမ်းကုန်ရက်ကို `{new_expiry}` သို့ ပြောင်းလဲပြီးပါပြီ။\n"
+            f"✅ <code>{esc(sub_id)}</code> သက်တမ်းကုန်ရက်ကို <code>{esc(new_expiry)}</code> သို့ ပြောင်းလဲပြီးပါပြီ။\n"
             f"နောက်တစ်ကြိမ် သတိပေးချက် မှတ်တမ်းတင်ပြီးပါပြီ။",
-            parse_mode="Markdown",
         )
     except ValueError:
         bot.send_message(message.chat.id, "❌ နေ့စွဲပုံစံ မှားနေပါသည်။ YYYY-MM-DD ပုံစံဖြင့် ထည့်သွင်းပါ")
@@ -255,12 +259,12 @@ def register(bot: telebot.TeleBot):
         bot.answer_callback_query(call.id)
         bot.clear_step_handler_by_chat_id(call.message.chat.id)
         sheets.set_user_state(call.message.chat.id, "admin_manual_order", {"step": "user_id", "data": {}})
-        bot.send_message(
+        send_safe(
+            bot,
             call.message.chat.id,
-            "📋 *Manual အော်ဒါ — အဆင့် ၁/၅*\n\n"
-            "ဝယ်သူ၏ *Telegram User ID* ကို ရိုက်ထည့်ပါ\n"
-            "_(Bot ကို အနည်းဆုံး ၁ ကြိမ် /start နှိပ်ထားသူ ဖြစ်ရပါမည်)_",
-            parse_mode="Markdown",
+            "📋 <b>Manual အော်ဒါ — အဆင့် ၁/၅</b>\n\n"
+            "ဝယ်သူ၏ <b>Telegram User ID</b> ကို ရိုက်ထည့်ပါ\n"
+            "<i>(Bot ကို အနည်းဆုံး ၁ ကြိမ် /start နှိပ်ထားသူ ဖြစ်ရပါမည်)</i>",
             reply_markup=_cancel_markup(),
         )
 
@@ -270,11 +274,11 @@ def register(bot: telebot.TeleBot):
             return
         bot.clear_step_handler_by_chat_id(message.chat.id)
         sheets.set_user_state(message.chat.id, "admin_manual_order", {"step": "user_id", "data": {}})
-        bot.send_message(
+        send_safe(
+            bot,
             message.chat.id,
-            "📋 *Manual အော်ဒါ — အဆင့် ၁/၅*\n\n"
-            "ဝယ်သူ၏ *Telegram User ID* ကို ရိုက်ထည့်ပါ -",
-            parse_mode="Markdown",
+            "📋 <b>Manual အော်ဒါ — အဆင့် ၁/၅</b>\n\n"
+            "ဝယ်သူ၏ <b>Telegram User ID</b> ကို ရိုက်ထည့်ပါ —",
             reply_markup=_cancel_markup(),
         )
 
@@ -287,10 +291,10 @@ def register(bot: telebot.TeleBot):
         bot.answer_callback_query(call.id)
         bot.clear_step_handler_by_chat_id(call.message.chat.id)
         sheets.set_user_state(call.message.chat.id, "admin_renewal_expiry", {"sub_id": sub_id})
-        bot.send_message(
+        send_safe(
+            bot,
             call.message.chat.id,
-            f"📅 `{sanitize_code(sub_id)}` အတွက် သက်တမ်းကုန်မည့်နေ့ အသစ်ကို ထည့်သွင်းပါ\nပုံစံ - `YYYY-MM-DD`",
-            parse_mode="Markdown",
+            f"📅 <code>{esc(sub_id)}</code> အတွက် သက်တမ်းကုန်မည့်နေ့ အသစ်ကို ထည့်သွင်းပါ\nပုံစံ — <code>YYYY-MM-DD</code>",
         )
 
 
@@ -302,6 +306,8 @@ def _cancel_markup():
 
 def _product_markup():
     markup = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
-    markup.add("ZOOM", "CANVA")
+    codes = [p.code for p in products.get_manageable_products()]
+    if codes:
+        markup.add(*codes)
     markup.add("❌ ပယ်ဖျက်မည်")
     return markup

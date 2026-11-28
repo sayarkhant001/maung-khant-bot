@@ -7,7 +7,8 @@ import csv
 import telebot
 from telebot import types
 from datetime import datetime, timedelta
-from lib import sheets, config
+from lib import sheets, config, products
+from lib.bot_helpers import esc, send_safe
 
 
 def is_admin(uid): return uid == config.ADMIN_ID
@@ -28,9 +29,12 @@ def register(bot: telebot.TeleBot):
             types.InlineKeyboardButton("📄 CSV ထုတ်ရန် (All)",      callback_data="report_export_all"),
             types.InlineKeyboardButton("⬅️ Admin Panel",           callback_data="admin_panel"),
         )
-        bot.send_message(call.message.chat.id,
-            "📈 *အစီရင်ခံစာများ (Reports)*\n\nကြည့်ရှုလိုသော အစီရင်ခံစာကို ရွေးချယ်ပါ -",
-            parse_mode="Markdown", reply_markup=markup)
+        send_safe(
+            bot,
+            call.message.chat.id,
+            "📈 <b>အစီရင်ခံစာများ (Reports)</b>\n\nကြည့်ရှုလိုသော အစီရင်ခံစာကို ရွေးချယ်ပါ —",
+            reply_markup=markup,
+        )
 
     # ── Active Subscriptions Report ───────────────────────────────────────────
 
@@ -59,15 +63,21 @@ def register(bot: telebot.TeleBot):
 
         total_users = len(sheets._sheet_to_dicts(sheets.get_sheet("users")))
 
-        text = (f"📊 *လက်ရှိ Subscription အစီရင်ခံစာ*\n"
-                f"━━━━━━━━━━━━━━━━━━━\n"
-                f"👥 စုစုပေါင်းသုံးစွဲသူ: {total_users}\n"
-                f"✅ သက်တမ်းရှိ:        {len(active)}\n"
-                f"❌ သက်တမ်းကုန်:       {expired_count}\n"
-                f"━━━━━━━━━━━━━━━━━━━\n")
+        type_lines = []
         for pt, cnt in sorted(by_type.items()):
-            emoji = {"ZOOM": "🎥", "CANVA": "🎨", "VPN": "🔐"}.get(pt, "📦")
-            text += f"{emoji} {pt:10}: {cnt}\n"
+            emoji = products.get_product_icon(pt)
+            type_lines.append(f"{emoji} <b>{esc(pt)}:</b> <code>{cnt}</code>")
+        type_block = ("\n" + "\n".join(type_lines)) if type_lines else ""
+
+        text = (
+            "📊 <b>လက်ရှိ Subscription အစီရင်ခံစာ</b>\n"
+            "<blockquote>"
+            f"👥 <b>စုစုပေါင်းသုံးစွဲသူ:</b> <code>{total_users}</code>\n"
+            f"✅ <b>သက်တမ်းရှိ:</b> <code>{len(active)}</code>\n"
+            f"❌ <b>သက်တမ်းကုန်:</b> <code>{expired_count}</code>"
+            f"{type_block}"
+            "</blockquote>"
+        )
 
         markup = types.InlineKeyboardMarkup(row_width=1)
         markup.add(
@@ -75,7 +85,7 @@ def register(bot: telebot.TeleBot):
             types.InlineKeyboardButton("📄 CSV ထုတ်ရန် (All)",    callback_data="report_export_all"),
             types.InlineKeyboardButton("⬅️ နောက်သို့",               callback_data="admin_reports"),
         )
-        bot.send_message(call.message.chat.id, text, parse_mode="Markdown", reply_markup=markup)
+        send_safe(bot, call.message.chat.id, text, reply_markup=markup)
 
     # ── Daily Summary ─────────────────────────────────────────────────────────
 
@@ -114,17 +124,24 @@ def register(bot: telebot.TeleBot):
             pt = str(o.get("product_type","?")).upper()
             by_product[pt] = by_product.get(pt, 0) + 1
 
-        text = (f"📅 *{label} အစီရင်ခံစာ* ({now.strftime('%Y-%m-%d')})\n"
-                f"━━━━━━━━━━━━━━━━━━━\n"
-                f"🧾 အော်ဒါ:    {len(period_orders)} ခု\n"
-                f"💰 ဝင်ငွေ:     {total_revenue:,} MMK\n"
-                f"━━━━━━━━━━━━━━━━━━━\n")
-        for pt, cnt in sorted(by_product.items()):
-            text += f"  {pt}: {cnt} ခု\n"
+        prod_lines = "\n".join(
+            f"• {products.get_product_icon(pt)} <b>{esc(pt)}:</b> <code>{cnt} ခု</code>"
+            for pt, cnt in sorted(by_product.items())
+        )
+        prod_block = ("\n" + prod_lines) if prod_lines else ""
+
+        text = (
+            f"📅 <b>{esc(label)} အစီရင်ခံစာ</b> (<code>{now.strftime('%Y-%m-%d')}</code>)\n"
+            "<blockquote>"
+            f"🧾 <b>အော်ဒါ:</b> <code>{len(period_orders)} ခု</code>\n"
+            f"💰 <b>ဝင်ငွေ:</b> <code>{total_revenue:,} MMK</code>"
+            f"{prod_block}"
+            "</blockquote>"
+        )
 
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("⬅️ အစီရင်ခံစာများ", callback_data="admin_reports"))
-        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=markup)
+        send_safe(bot, chat_id, text, reply_markup=markup)
 
     # ── CSV Export ────────────────────────────────────────────────────────────
 

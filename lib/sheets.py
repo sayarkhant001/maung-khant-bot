@@ -381,19 +381,23 @@ def set_user_blocked(user_id: int, blocked: bool):
 
 # ─── Plans ────────────────────────────────────────────────────────────────────
 
-def get_active_vpn_plans() -> List[Dict]:
-    plans = _sheet_to_dicts(get_sheet("vpn_plans"))
+def get_active_plans(product_type: str) -> List[Dict]:
+    from lib import products
+    sheet_name = products.get_plan_sheet_name(product_type)
+    plans = _sheet_to_dicts(get_sheet(sheet_name))
     return [p for p in plans if str(p.get("status", "")).lower() == "active"]
+
+
+def get_active_vpn_plans() -> List[Dict]:
+    return get_active_plans("VPN")
 
 
 def get_active_zoom_plans() -> List[Dict]:
-    plans = _sheet_to_dicts(get_sheet("zoom_plans"))
-    return [p for p in plans if str(p.get("status", "")).lower() == "active"]
+    return get_active_plans("ZOOM")
 
 
 def get_active_canva_plans() -> List[Dict]:
-    plans = _sheet_to_dicts(get_sheet("canva_plans"))
-    return [p for p in plans if str(p.get("status", "")).lower() == "active"]
+    return get_active_plans("CANVA")
 
 
 def get_plan(sheet_name: str, plan_id: str) -> Optional[Dict]:
@@ -411,8 +415,8 @@ def get_active_payment_methods() -> List[Dict]:
 
 def get_plan_days(product_type: str, plan_name: str, default: int = 30) -> int:
     """Look up duration in days for a product plan by name, falling back to default."""
-    pt = (product_type or "").upper()
-    sheet_name = {"ZOOM": "zoom_plans", "CANVA": "canva_plans", "VPN": "vpn_plans"}.get(pt)
+    from lib import products
+    sheet_name = products.get_plan_sheet_name(product_type) if product_type else ""
     if not sheet_name or not plan_name:
         return default
     try:
@@ -451,12 +455,9 @@ def create_order(user_id: int, chat_id: int, username: str,
         order_id = _next_order_id(ws, headers)
         now = _now()
 
-        # Expiry based on product (72h = 3 days for Zoom & Canva plans)
-        from lib.config import VPN_ORDER_EXPIRY_HOURS, MANUAL_ORDER_EXPIRY_HOURS
-        if product_type.upper() == "VPN":
-            hours = VPN_ORDER_EXPIRY_HOURS
-        else:
-            hours = MANUAL_ORDER_EXPIRY_HOURS
+        # Expiry based on product catalog/config (72h = 3 days for Zoom & Canva plans)
+        from lib import products
+        hours = products.get_order_expiry_hours(product_type)
         expires_at = (_corrected_utcnow() + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
 
         row = {h: "" for h in headers}

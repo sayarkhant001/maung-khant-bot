@@ -8,7 +8,7 @@ Admin: Payment Methods Management (serverless-safe via user_states)
 import telebot
 from telebot import types
 from lib import sheets, config
-from lib.bot_helpers import escape_md, sanitize_code, edit_markdown_safe, send_markdown_safe
+from lib.bot_helpers import esc, edit_safe, send_safe
 
 
 def is_admin(uid):
@@ -24,9 +24,9 @@ def handle_pm_add_step(bot: telebot.TeleBot, message: types.Message, state_data:
     step = int(state_data.get("step", 1) or 1)
     data = dict(state_data.get("data") or {})
     prompts = {
-        1: ("method_name",  "*အဆင့် ၂/၄* — အကောင့် / ဖုန်းနံပါတ် ရိုက်ထည့်ပါ -", 2),
-        2: ("account_info", "*အဆင့် ၃/၄* — အကောင့်ပိုင်ရှင် အမည် ရိုက်ထည့်ပါ -", 3),
-        3: ("account_name", "*အဆင့် ၄/၄* — ဝယ်သူများထံ ပြသမည့် မှတ်ချက် (ဥပမာ - 'Note မရေးပါနှင့်') -", 4),
+        1: ("method_name",  "<b>အဆင့် ၂/၄</b> — အကောင့် / ဖုန်းနံပါတ် ရိုက်ထည့်ပါ —", 2),
+        2: ("account_info", "<b>အဆင့် ၃/၄</b> — အကောင့်ပိုင်ရှင် အမည် ရိုက်ထည့်ပါ —", 3),
+        3: ("account_name", "<b>အဆင့် ၄/၄</b> — ဝယ်သူများထံ ပြသမည့် မှတ်ချက် (ဥပမာ — 'Note မရေးပါနှင့်') —", 4),
     }
     if step in prompts:
         field, next_prompt, next_step = prompts[step]
@@ -37,7 +37,7 @@ def handle_pm_add_step(bot: telebot.TeleBot, message: types.Message, state_data:
             {"step": next_step, "data": data},
             row_idx=row_idx,
         )
-        bot.send_message(message.chat.id, next_prompt, parse_mode="Markdown", reply_markup=_cancel_kb())
+        send_safe(bot, message.chat.id, next_prompt, reply_markup=_cancel_kb())
     elif step == 4:
         data["note"] = (message.text or "").strip()
         sheets.clear_user_state(message.chat.id, row_idx=row_idx)
@@ -58,10 +58,10 @@ def handle_pm_add_step(bot: telebot.TeleBot, message: types.Message, state_data:
                 "is_active": "TRUE",
             })
             ws.append_row([row[h] for h in headers])
-            send_markdown_safe(
+            send_safe(
                 bot,
                 message.chat.id,
-                f"✅ *{escape_md(data['method_name'])}* ထည့်သွင်းပြီးပါပြီ!\nအကောင့်: `{sanitize_code(data['account_info'])}`",
+                f"✅ <b>{esc(data['method_name'])}</b> ထည့်သွင်းပြီးပါပြီ!\nအကောင့်: <code>{esc(data['account_info'])}</code>",
                 reply_markup=types.ReplyKeyboardRemove(),
             )
         except Exception as e:
@@ -84,10 +84,10 @@ def handle_pm_edit_save(bot: telebot.TeleBot, message: types.Message, state_data
             return
         col = headers.index(field) + 1
         ws.update_cell(pm_row, col, (message.text or "").strip())
-        send_markdown_safe(
+        send_safe(
             bot,
             message.chat.id,
-            f"✅ *{escape_md(field)}* ကို ပြင်ဆင်ပြီးပါပြီ။",
+            f"✅ <b>{esc(field)}</b> ကို ပြင်ဆင်ပြီးပါပြီ။",
             reply_markup=types.ReplyKeyboardRemove(),
         )
     except Exception as e:
@@ -106,14 +106,14 @@ def register(bot: telebot.TeleBot):
     def _show_methods(bot, chat_id, edit_id=None):
         methods = sheets._sheet_to_dicts(sheets.get_sheet("payment_methods"))
         markup = types.InlineKeyboardMarkup(row_width=2)
-        text = "💳 *ငွေလက်ခံနည်းလမ်းများ*\n\n"
+        text = "💳 <b>ငွေလက်ခံနည်းလမ်းများ</b>\n\n"
 
         for m in methods:
             icon = m.get("icon", "💳")
             status = "✅" if str(m.get("is_active", "")).upper() == "TRUE" else "❌"
             text += (
-                f"{status} {icon} *{escape_md(m.get('name', ''))}*\n"
-                f"   အကောင့်: `{sanitize_code(m.get('account_info', ''))}`\n\n"
+                f"{status} {esc(icon)} <b>{esc(m.get('name', ''))}</b>\n"
+                f"   အကောင့်: <code>{esc(m.get('account_info', ''))}</code>\n\n"
             )
             markup.row(
                 types.InlineKeyboardButton("✏️ ပြင်မည်",  callback_data=f"pm_edit_{m['id']}"),
@@ -124,9 +124,9 @@ def register(bot: telebot.TeleBot):
         markup.add(types.InlineKeyboardButton("⬅️ Admin Panel", callback_data="admin_panel"))
 
         if edit_id:
-            edit_markdown_safe(bot, chat_id, edit_id, text, reply_markup=markup)
+            edit_safe(bot, chat_id, edit_id, text, reply_markup=markup)
         else:
-            send_markdown_safe(bot, chat_id, text, reply_markup=markup)
+            send_safe(bot, chat_id, text, reply_markup=markup)
 
     # ── Add Method ────────────────────────────────────────────────────────────
 
@@ -137,10 +137,10 @@ def register(bot: telebot.TeleBot):
         bot.answer_callback_query(call.id)
         bot.clear_step_handler_by_chat_id(call.message.chat.id)
         sheets.set_user_state(call.message.chat.id, "admin_pm_add", {"step": 1, "data": {}})
-        bot.send_message(
+        send_safe(
+            bot,
             call.message.chat.id,
-            "💳 *ငွေလက်ခံနည်းလမ်း အသစ်ထည့်ရန်*\n\n*အဆင့် ၁/၄* — နည်းလမ်းအမည် (ဥပမာ - KBZPay) ရိုက်ထည့်ပါ -",
-            parse_mode="Markdown",
+            "💳 <b>ငွေလက်ခံနည်းလမ်း အသစ်ထည့်ရန်</b>\n\n<b>အဆင့် ၁/၄</b> — နည်းလမ်းအမည် (ဥပမာ — KBZPay) ရိုက်ထည့်ပါ —",
             reply_markup=_cancel_kb(),
         )
 
@@ -166,11 +166,11 @@ def register(bot: telebot.TeleBot):
             types.InlineKeyboardButton("⬅️ နောက်သို့",          callback_data="admin_payments"),
         )
         status = "✅ ဖွင့်ထားသည်" if str(m.get("is_active", "")).upper() == "TRUE" else "❌ ပိတ်ထားသည်"
-        send_markdown_safe(
+        send_safe(
             bot,
             call.message.chat.id,
-            f"✏️ *ပြင်ဆင်ရန် - {escape_md(m.get('name', ''))}*\n\n"
-            f"အကောင့်: `{sanitize_code(m.get('account_info', ''))}`\n"
+            f"✏️ <b>ပြင်ဆင်ရန် — {esc(m.get('name', ''))}</b>\n\n"
+            f"အကောင့်: <code>{esc(m.get('account_info', ''))}</code>\n"
             f"အခြေအနေ: {status}",
             reply_markup=markup,
         )
@@ -192,7 +192,7 @@ def register(bot: telebot.TeleBot):
         row_idx = sheets._find_row(ws, "id", method_id, headers)
         col = headers.index("is_active") + 1
         ws.update_cell(row_idx, col, new_is_active)
-        send_markdown_safe(bot, call.message.chat.id, f"✅ {escape_md(m.get('name', ''))} → *{new_status_label}*")
+        send_safe(bot, call.message.chat.id, f"✅ {esc(m.get('name', ''))} → <b>{new_status_label}</b>")
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("pm_field_"))
     def cb_pm_field(call: types.CallbackQuery):
@@ -233,10 +233,10 @@ def register(bot: telebot.TeleBot):
             types.InlineKeyboardButton("✅ ဖျက်မည်", callback_data=f"pm_del_confirm_{method_id}"),
             types.InlineKeyboardButton("❌ မဖျက်ပါ", callback_data="admin_payments"),
         )
-        bot.send_message(
+        send_safe(
+            bot,
             call.message.chat.id,
-            f"⚠️ ငွေလက်ခံနည်းလမ်း `{sanitize_code(method_id)}` ကို ဖျက်မည်လား?",
-            parse_mode="Markdown",
+            f"⚠️ ငွေလက်ခံနည်းလမ်း <code>{esc(method_id)}</code> ကို ဖျက်မည်လား?",
             reply_markup=markup,
         )
 

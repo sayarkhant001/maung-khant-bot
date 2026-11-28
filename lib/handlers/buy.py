@@ -1,6 +1,6 @@
 """
-Buy flow: Zoom Pro & Canva Pro only (VPN removed — will be added later).
-Category → Plan → [Email if required] → Checkout → Payment method → Screenshot → Admin notified.
+Buy flow driven dynamically by the centralized product catalog (`lib.products`).
+Category -> Plan -> [Email if required] -> Checkout -> Payment method -> Screenshot -> Admin notified.
 Uses persisted state in Google Sheets so multi-step flows survive Vercel serverless cold starts.
 """
 import re
@@ -8,21 +8,35 @@ import traceback
 import telebot
 from telebot import types
 
-from lib import sheets, config, ocr, drive
+from lib import sheets, config, ocr, drive, products
 from lib.messages import (
-    BUY_MENU, ZOOM_CATEGORY_TEXT, CANVA_CATEGORY_TEXT,
-    PAYMENT_INSTRUCTIONS, ORDER_PENDING_MANUAL, ORDER_NOTIFICATION,
+    BUY_MENU, get_category_text,
+    PAYMENT_INSTRUCTIONS, ORDER_PENDING_MANUAL,
     EMAIL_REQUEST, EMAIL_INVALID,
 )
 from lib.bot_helpers import (
-    buy_menu_keyboard, zoom_plans_keyboard, canva_plans_keyboard,
+    buy_menu_keyboard, plans_keyboard,
     payment_methods_keyboard, back_to_buy, format_payment_methods,
-    admin_order_keyboard, escape_md, sanitize_code,
-    send_markdown_safe, send_media_safe, edit_markdown_safe,
+    admin_order_keyboard, esc,
+    send_safe, send_media_safe, edit_safe, guard_maintenance,
 )
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+
+
+def _parse_plan_callback(data: str):
+    """Parse 'plan_<product_slug>_<plan_id>' only for registered product slugs."""
+    if not data or not data.startswith("plan_"):
+        return None
+    rest = data[len("plan_"):]
+    if "_" not in rest:
+        return None
+    slug, plan_id = rest.split("_", 1)
+    spec = products.get_product(slug)
+    if not spec or not plan_id:
+        return None
+    return spec, plan_id
 
 
 def _parse_price(val) -> int:
@@ -56,8 +70,10 @@ def register(bot: telebot.TeleBot):
 
     @bot.callback_query_handler(func=lambda c: c.data == "menu_buy")
     def cb_buy(call: types.CallbackQuery):
+        if guard_maintenance(bot, call.message.chat.id, call.from_user.id, call.id, call.message.message_id):
+            return
         bot.answer_callback_query(call.id)
-        edit_markdown_safe(
+        edit_safe(
             bot,
             call.message.chat.id,
             call.message.message_id,
@@ -66,56 +82,50 @@ def register(bot: telebot.TeleBot):
         )
         _clear_chat_state(bot, call.message.chat.id)
 
-    # ── Zoom ─────────────────────────────────────────────────────────────────
+    # ── Dynamic Product Categories & Plans ────────────────────────────────────
 
-    @bot.callback_query_handler(func=lambda c: c.data == "cat_zoom")
-    def cb_cat_zoom(call: types.CallbackQuery):
-        plans = sheets.get_active_zoom_plans()
+    @bot.callback_query_handler(
+        func=lambda c: bool(c.data and c.data.startswith("cat_") and products.get_product(c.data[4:]))
+    )
+    def cb_product_category(call: types.CallbackQuery):
+        if guard_maintenance(bot, call.message.chat.id, call.from_user.id, call.id, call.message.message_id):
+            return
+        slug = call.data[len("cat_"):]
+        spec = products.get_product(slug)
+        if not spec or not products.is_product_enabled(spec.code):
+            bot.answer_callback_query(call.id, "ဤဝန်ဆောင်မှုကို ယာယီပိတ်ထားပါသည်။", show_alert=True)
+            return
+
+        plans = sheets.get_active_plans(spec.code)
         if not plans:
-            bot.answer_callback_query(call.id, "လက်ရှိ Zoom Plan မရှိသေးပါ။", show_alert=True)
+            bot.answer_callback_query(call.id, f"လက်ရှိ {spec.name} Plan မရှိသေးပါ။", show_alert=True)
             return
         bot.answer_callback_query(call.id)
-        renew_eligible = sheets.is_renewal_eligible(call.from_user.id, "ZOOM")
-        edit_markdown_safe(
+        renew_eligible = sheets.is_renewal_eligible(call.from_user.id, spec.code)
+        edit_safe(
             bot,
             call.message.chat.id,
             call.message.message_id,
-            ZOOM_CATEGORY_TEXT,
-            reply_markup=zoom_plans_keyboard(plans, renew_eligible=renew_eligible),
+            get_category_text(spec.code),
+            reply_markup=plans_keyboard(spec.code, plans, renew_eligible=renew_eligible),
         )
 
-    @bot.callback_query_handler(func=lambda c: c.data.startswith("plan_zoom_"))
-    def cb_plan_zoom(call: types.CallbackQuery):
-        plan_id = call.data[len("plan_zoom_"):]
-        _handle_plan_selection(bot, call, "zoom_plans", "ZOOM", plan_id)
-
-    # ── Canva ─────────────────────────────────────────────────────────────────
-
-    @bot.callback_query_handler(func=lambda c: c.data == "cat_canva")
-    def cb_cat_canva(call: types.CallbackQuery):
-        plans = sheets.get_active_canva_plans()
-        if not plans:
-            bot.answer_callback_query(call.id, "လက်ရှိ Canva Plan မရှိသေးပါ။", show_alert=True)
+    @bot.callback_query_handler(func=lambda c: _parse_plan_callback(getattr(c, "data", "")) is not None)
+    def cb_select_plan(call: types.CallbackQuery):
+        if guard_maintenance(bot, call.message.chat.id, call.from_user.id, call.id, call.message.message_id):
             return
-        bot.answer_callback_query(call.id)
-        renew_eligible = sheets.is_renewal_eligible(call.from_user.id, "CANVA")
-        edit_markdown_safe(
-            bot,
-            call.message.chat.id,
-            call.message.message_id,
-            CANVA_CATEGORY_TEXT,
-            reply_markup=canva_plans_keyboard(plans, renew_eligible=renew_eligible),
-        )
-
-    @bot.callback_query_handler(func=lambda c: c.data.startswith("plan_canva_"))
-    def cb_plan_canva(call: types.CallbackQuery):
-        plan_id = call.data[len("plan_canva_"):]
-        _handle_plan_selection(bot, call, "canva_plans", "CANVA", plan_id)
+        parsed = _parse_plan_callback(call.data)
+        if not parsed:
+            return
+        spec, plan_id = parsed
+        _handle_plan_selection(bot, call, spec.sheet_name, spec.code, plan_id)
 
     # ── Payment method selection ──────────────────────────────────────────────
 
     @bot.callback_query_handler(func=lambda c: c.data.startswith("pay_method_"))
     def cb_pay_method(call: types.CallbackQuery):
+        if guard_maintenance(bot, call.message.chat.id, call.from_user.id, call.id, call.message.message_id):
+            return
         # Format: pay_method_{order_id}_{method_name}
         raw = call.data[len("pay_method_"):]
         if "_" not in raw:
@@ -144,11 +154,11 @@ def register(bot: telebot.TeleBot):
         markup.add(types.InlineKeyboardButton("❌ ပယ်ဖျက်မည်", callback_data="menu_home"))
 
         prompt_text = (
-            f"✅ ငွေလွှဲနည်းလမ်း ရွေးပြီးပါပြီ - *{escape_md(method_name)}*\n\n"
-            f"📸 ယခု ငွေလွှဲပြေစာ *Screenshot* ကို ဓာတ်ပုံဖြင့် ပေးပို့ပေးပါ။\n\n"
-            f"🆔 Order ID: `{sanitize_code(order['order_id'])}`"
+            f"✅ ငွေလွှဲနည်းလမ်း ရွေးပြီးပါပြီ — <b>{esc(method_name)}</b>\n\n"
+            f"📸 ယခု ငွေလွှဲပြေစာ <b>Screenshot</b> ကို ဓာတ်ပုံဖြင့် ပေးပို့ပေးပါ။\n\n"
+            f"🆔 Order ID: <code>{esc(order['order_id'])}</code>"
         )
-        edit_markdown_safe(
+        edit_safe(
             bot,
             call.message.chat.id,
             call.message.message_id,
@@ -160,6 +170,8 @@ def register(bot: telebot.TeleBot):
 
     @bot.message_handler(content_types=["photo", "document"])
     def on_media_message(message: types.Message):
+        if guard_maintenance(bot, message.chat.id, message.from_user.id):
+            return
         is_doc = False
         if message.photo:
             file_id = message.photo[-1].file_id
@@ -169,32 +181,32 @@ def register(bot: telebot.TeleBot):
         else:
             st = sheets.get_user_state(message.chat.id)
             if st and st["state"] == "awaiting_screenshot":
-                bot.send_message(
+                send_safe(
+                    bot,
                     message.chat.id,
-                    "❌ ငွေလွှဲပြေစာကို *ဓာတ်ပုံ (Photo/Image)* ဖြင့် ပေးပို့ပေးပါ။",
-                    parse_mode="Markdown",
+                    "❌ ငွေလွှဲပြေစာကို <b>ဓာတ်ပုံ (Photo/Image)</b> ဖြင့် ပေးပို့ပေးပါ။",
                 )
             return
 
         st = sheets.get_user_state(message.chat.id)
         if st and st["state"] in ("admin_deliver", "admin_decline"):
             if message.from_user.id == config.ADMIN_ID:
-                bot.send_message(message.chat.id, "❌ ဤလုပ်ဆောင်ချက်အတွက် စာသား (Text) ဖြင့်သာ ပေးပို့ပါ။")
+                send_safe(bot, message.chat.id, "❌ ဤလုပ်ဆောင်ချက်အတွက် စာသား (Text) ဖြင့်သာ ပေးပို့ပါ။")
             return
 
         if st and st["state"] == "awaiting_email":
-            bot.send_message(
+            send_safe(
+                bot,
                 message.chat.id,
-                "❌ ကျေးဇူးပြု၍ *Email လိပ်စာ* ကို အရင် ရိုက်ထည့်ပေးပို့ပါ။",
-                parse_mode="Markdown",
+                "❌ ကျေးဇူးပြု၍ <b>Email လိပ်စာ</b> ကို အရင် ရိုက်ထည့်ပေးပို့ပါ။",
             )
             return
 
         if st and st["state"] == "awaiting_coupon":
-            bot.send_message(
+            send_safe(
+                bot,
                 message.chat.id,
-                "❌ ကျေးဇူးပြု၍ *Coupon Code* ကို စာသားဖြင့် ရိုက်ထည့်ပေးပို့ပါ။",
-                parse_mode="Markdown",
+                "❌ ကျေးဇူးပြု၍ <b>Coupon Code</b> ကို စာသားဖြင့် ရိုက်ထည့်ပေးပို့ပါ။",
             )
             return
 
@@ -213,11 +225,11 @@ def register(bot: telebot.TeleBot):
                 st_method = str(pending.get("payment_method", "")).strip()
 
         if not order_id:
-            send_markdown_safe(
+            send_safe(
                 bot,
                 message.chat.id,
                 "❌ ငွေပေးချေရန် စောင့်ဆိုင်းနေသော အော်ဒါ မရှိပါ။\n"
-                "ဝယ်ယူရန် *Plan ဝယ်ယူရန်* ကို နှိပ်ပါ သို့မဟုတ် အော်ဒါစာမှ ငွေလွှဲနည်းလမ်းကို ရွေးချယ်ပါ။",
+                "ဝယ်ယူရန် <b>Plan ဝယ်ယူရန်</b> ကို နှိပ်ပါ သို့မဟုတ် အော်ဒါစာမှ ငွေလွှဲနည်းလမ်းကို ရွေးချယ်ပါ။",
                 reply_markup=back_to_buy(),
             )
             return
@@ -229,6 +241,8 @@ def register(bot: telebot.TeleBot):
 
     @bot.message_handler(content_types=["text"], func=lambda m: bool(m.text) and not m.text.startswith("/"))
     def on_text_message(message: types.Message):
+        if guard_maintenance(bot, message.chat.id, message.from_user.id):
+            return
         st = sheets.get_user_state(message.chat.id)
         if not st or st["state"] in ("", "idle"):
             return
@@ -240,10 +254,10 @@ def register(bot: telebot.TeleBot):
         elif state == "awaiting_screenshot":
             markup = types.InlineKeyboardMarkup()
             markup.add(types.InlineKeyboardButton("❌ ပယ်ဖျက်မည်", callback_data="menu_home"))
-            bot.send_message(
+            send_safe(
+                bot,
                 message.chat.id,
-                "❌ ကျေးဇူးပြု၍ ငွေလွှဲပြေစာ *ဓာတ်ပုံ (Screenshot)* ကို ပေးပို့ပေးပါ။",
-                parse_mode="Markdown",
+                "❌ ကျေးဇူးပြု၍ ငွေလွှဲပြေစာ <b>ဓာတ်ပုံ (Screenshot)</b> ကို ပေးပို့ပေးပါ။",
                 reply_markup=markup,
             )
         elif state == "awaiting_coupon":
@@ -286,7 +300,7 @@ def register(bot: telebot.TeleBot):
 
 def _handle_plan_selection(bot, call, sheet_name, product_type, plan_id):
     """
-    Route plan selection: if plan requires_email → ask for email first,
+    Route plan selection: if plan or product requires email -> ask for email first,
     otherwise go straight to checkout.
     """
     plan = sheets.get_plan(sheet_name, plan_id)
@@ -295,9 +309,10 @@ def _handle_plan_selection(bot, call, sheet_name, product_type, plan_id):
         return
     bot.answer_callback_query(call.id)
 
-    requires_email = str(plan.get("requires_email", "")).upper() == "TRUE"
+    plan_req = str(plan.get("requires_email", "")).strip().upper()
+    needs_email = (plan_req == "TRUE") if plan_req else products.requires_email(product_type)
 
-    if requires_email:
+    if needs_email:
         bot.clear_step_handler_by_chat_id(call.message.chat.id)
         sheets.set_user_state(
             call.message.chat.id,
@@ -311,10 +326,10 @@ def _handle_plan_selection(bot, call, sheet_name, product_type, plan_id):
         )
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("❌ ပယ်ဖျက်မည်", callback_data="menu_buy"))
-        send_markdown_safe(
+        send_safe(
             bot,
             call.message.chat.id,
-            EMAIL_REQUEST.format(plan_name=escape_md(plan["name"])),
+            EMAIL_REQUEST.format(plan_name=esc(plan["name"])),
             reply_markup=markup,
         )
     else:
@@ -330,7 +345,8 @@ def _collect_email(bot, message, state_data: dict):
     if not _is_valid_email(text):
         if attempt >= 3:
             _clear_chat_state(bot, message.chat.id)
-            bot.send_message(
+            send_safe(
+                bot,
                 message.chat.id,
                 "❌ မှားယွင်းမှု များပြားနေပါသည်။ /start နှိပ်၍ အစမှ ပြန်စပေးပါ။",
             )
@@ -338,7 +354,7 @@ def _collect_email(bot, message, state_data: dict):
         updated = dict(state_data)
         updated["attempt"] = attempt + 1
         sheets.set_user_state(message.chat.id, "awaiting_email", updated)
-        send_markdown_safe(bot, message.chat.id, EMAIL_INVALID)
+        send_safe(bot, message.chat.id, EMAIL_INVALID)
         return
 
     _show_checkout(
@@ -357,7 +373,7 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
     plan = sheets.get_plan(sheet_name, plan_id)
     if not plan:
         _clear_chat_state(bot, chat_id)
-        bot.send_message(chat_id, "❌ Plan မတွေ့ပါ။ ထပ်မံကြိုးစားပေးပါ။")
+        send_safe(bot, chat_id, "❌ Plan မတွေ့ပါ။ ထပ်မံကြိုးစားပေးပါ။")
         return
 
     sheets.upsert_user(
@@ -388,18 +404,18 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
     )
 
     methods = sheets.get_active_payment_methods()
-    methods_text = format_payment_methods(methods) if methods else "_ငွေပေးချေမှု နည်းလမ်းများ မထည့်သွင်းရသေးပါ_"
+    methods_text = format_payment_methods(methods) if methods else "<i>ငွေပေးချေမှု နည်းလမ်းများ မထည့်သွင်းရသေးပါ</i>"
 
     # Build optional email line for payment summary
-    email_line = f"📧  Email     `{sanitize_code(customer_email)}`\n" if customer_email else ""
+    email_line = f"📧 <b>Email:</b> <code>{esc(customer_email)}</code>\n" if customer_email else ""
 
     text = PAYMENT_INSTRUCTIONS.format(
-        plan_name=escape_md(plan["name"]),
-        amount=escape_md(price_label),
+        plan_name=esc(plan["name"]),
+        amount=esc(price_label),
         email_line=email_line,
         payment_methods=methods_text,
     )
-    text += f"\n\n🆔 Order ID: `{sanitize_code(order['order_id'])}`"
+    text += f"\n\n🆔 <b>Order ID:</b> <code>{esc(order['order_id'])}</code>"
 
     bot.clear_step_handler_by_chat_id(chat_id)
     sheets.set_user_state(
@@ -408,7 +424,7 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
         {"order_id": order["order_id"], "payment_method": ""},
     )
 
-    send_markdown_safe(
+    send_safe(
         bot,
         chat_id,
         text,
@@ -445,10 +461,10 @@ def _receive_screenshot(
     order_status = str(order.get("status", "")).lower()
     if order_status not in ("pending", ""):
         _clear_chat_state(bot, message.chat.id)
-        send_markdown_safe(
+        send_safe(
             bot,
             message.chat.id,
-            f"ℹ️ အော်ဒါ `{sanitize_code(order['order_id'])}` သည် *{escape_md(order_status)}* အခြေအနေ ဖြစ်နေပြီးသား ဖြစ်ပါသည်။",
+            f"ℹ️ အော်ဒါ <code>{esc(order['order_id'])}</code> သည် <b>{esc(order_status)}</b> အခြေအနေ ဖြစ်နေပြီးသား ဖြစ်ပါသည်။",
             reply_markup=back_to_buy(),
         )
         return
@@ -526,10 +542,10 @@ def _receive_screenshot(
         sent_at=sent_ts,
     )
 
-    send_markdown_safe(
+    send_safe(
         bot,
         message.chat.id,
-        ORDER_PENDING_MANUAL.format(order_id=sanitize_code(order["order_id"])),
+        ORDER_PENDING_MANUAL.format(order_id=esc(order["order_id"])),
         reply_markup=types.InlineKeyboardMarkup().add(
             types.InlineKeyboardButton("🏠 ပင်မစာမျက်နှာ", callback_data="menu_home")
         ),

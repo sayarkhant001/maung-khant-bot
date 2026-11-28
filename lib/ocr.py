@@ -20,7 +20,7 @@ import requests
 from PIL import Image, ImageEnhance
 import tesserocr
 
-from lib.bot_helpers import escape_md, sanitize_code
+from lib.bot_helpers import esc, truncate_html
 
 _BURMESE_DIGITS = str.maketrans("၀၁၂၃၄၅၆၇၈၉", "0123456789")
 
@@ -390,7 +390,7 @@ def format_ocr_details(
     ocr_data: Optional[Dict[str, Any]], max_caption_remaining: int = 450
 ) -> str:
     """
-    Format extracted screenshot fields for Telegram Markdown admin messages,
+    Format extracted screenshot fields for Telegram HTML admin messages,
     strictly respecting Telegram's caption budget.
     """
     if not ocr_data:
@@ -409,24 +409,24 @@ def format_ocr_details(
     raw_text = str(ocr_data.get("raw_text") or ocr_data.get("ss_text") or "").strip()
 
     if not any((tx_time, tx_no, amount, method, raw_text)):
-        return "\n🔍 *Screenshot Read*\n_Could not extract text from screenshot_"
+        return "\n🔍 <b>Screenshot Read</b>\n<i>Could not extract text from screenshot</i>"
 
-    lines: List[str] = ["", "🔍 *Screenshot Read*"]
-    lines.append(f"SS Method {escape_md(method or 'N/A')}")
-    lines.append(f"SS Amount {escape_md(amount or 'N/A')}")
-    lines.append(f"Tran No   `{sanitize_code(tx_no or 'N/A')}`")
-    lines.append(f"Tx Time   {escape_md(tx_time or 'N/A')}")
+    lines: List[str] = ["", "🔍 <b>Screenshot Read</b>"]
+    lines.append(f"SS Method: {esc(method or 'N/A')}")
+    lines.append(f"SS Amount: <code>{esc(amount or 'N/A')}</code>")
+    lines.append(f"Tran No: <code>{esc(tx_no or 'N/A')}</code>")
+    lines.append(f"Tx Time: <code>{esc(tx_time or 'N/A')}</code>")
 
     block = "\n".join(lines)
     if raw_text:
-        overhead = len(block) + len("\nSS Texts:\n```\n\n```")
+        overhead = len(block) + len("\nSS Texts:\n<pre></pre>")
         avail = max(0, max_caption_remaining - overhead)
         if avail >= 30:
-            clean_txt = sanitize_code(raw_text)
+            clean_txt = esc(raw_text)
             if len(clean_txt) > avail:
                 clean_txt = clean_txt[: max(0, avail - 3)] + "..."
-            block += f"\nSS Texts:\n```\n{clean_txt}\n```"
-    return block
+            block += f"\nSS Texts:\n<pre>{clean_txt}</pre>"
+    return truncate_html(block, max_caption_remaining)
 
 
 # ─── Payment Verification (Amount + Timestamp Integrity) ──────────────────────
@@ -666,7 +666,7 @@ def verify_payment_screenshot(
 
 
 def format_verification_alert(verification: Optional[Dict[str, Any]]) -> str:
-    """Format the auto-check verdict concisely in Myanmar for Telegram admin alerts."""
+    """Format the auto-check verdict concisely in Myanmar HTML for Telegram admin alerts."""
     if not verification:
         return ""
 
@@ -681,31 +681,30 @@ def format_verification_alert(verification: Optional[Dict[str, Any]]) -> str:
     ss_disp = ss_dt.strftime("%d %b %H:%M:%S") if ss_dt else "N/A"
     sent_disp = sent_dt.strftime("%d %b %H:%M:%S") if sent_dt else "N/A"
 
-    lines: List[str] = ["━━━━━━━━━━━━━━━"]
+    lines: List[str] = []
 
     amt_st = verification.get("amount_status")
     if amt_st == "match":
-        lines.append(f"✅ *ငွေပမာဏ မှန်:* `{sanitize_code(order_str)}`")
+        lines.append(f"✅ <b>ငွေပမာဏ မှန်:</b> <code>{esc(order_str)}</code>")
     elif amt_st == "mismatch":
-        lines.append(f"❌ *ငွေပမာဏ မတူပါ:* မှာ `{sanitize_code(order_str)}` ≠ SS `{sanitize_code(ss_str)}`")
+        lines.append(f"❌ <b>ငွေပမာဏ မတူပါ:</b> မှာ <code>{esc(order_str)}</code> ≠ SS <code>{esc(ss_str)}</code>")
     else:
-        lines.append(f"⚠️ *ငွေပမာဏ ဖတ်မရ:* မှာ `{sanitize_code(order_str)}` (SS စစ်ပါ)")
+        lines.append(f"⚠️ <b>ငွေပမာဏ ဖတ်မရ:</b> မှာ <code>{esc(order_str)}</code> (SS စစ်ပါ)")
 
     time_st = verification.get("time_status")
     if time_st == "ok":
-        lines.append(f"✅ *အချိန် မှန်ကန်:* `{sanitize_code(ss_disp)}` ≤ ပို့ `{sanitize_code(sent_disp)}`")
+        lines.append(f"✅ <b>အချိန် မှန်ကန်:</b> <code>{esc(ss_disp)}</code> ≤ ပို့ <code>{esc(sent_disp)}</code>")
     elif time_st == "future":
-        lines.append(f"❌ *အချိန် နောက်ကျ (အတု):* SS `{sanitize_code(ss_disp)}` > ပို့ `{sanitize_code(sent_disp)}`")
+        lines.append(f"❌ <b>အချိန် နောက်ကျ (အတု):</b> SS <code>{esc(ss_disp)}</code> &gt; ပို့ <code>{esc(sent_disp)}</code>")
     elif time_st == "unreadable":
-        lines.append(f"⚠️ *SS အချိန် ဖတ်မရ:* ပို့ချိန် `{sanitize_code(sent_disp)}` (SS စစ်ပါ)")
+        lines.append(f"⚠️ <b>SS အချိန် ဖတ်မရ:</b> ပို့ချိန် <code>{esc(sent_disp)}</code> (SS စစ်ပါ)")
     else:
-        lines.append(f"⚠️ *ပို့ချိန် မရှိပါ:* SS `{sanitize_code(ss_disp)}` (SS စစ်ပါ)")
+        lines.append(f"⚠️ <b>ပို့ချိန် မရှိပါ:</b> SS <code>{esc(ss_disp)}</code> (SS စစ်ပါ)")
 
     if verdict == "MANUAL_CHECK":
-        lines.append("👉 _Admin မှ ကိုယ်တိုင်စစ်ဆေးပြီးမှ အတည်ပြုပါ_")
+        lines.append("👉 <i>Admin မှ ကိုယ်တိုင်စစ်ဆေးပြီးမှ အတည်ပြုပါ</i>")
 
-    lines.append("━━━━━━━━━━━━━━━")
-    return "\n".join(lines)
+    return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
 def extract_tx_no(order: Optional[Dict[str, Any]], ocr_data: Optional[Dict[str, Any]] = None) -> str:
@@ -729,7 +728,7 @@ def format_admin_payment_card(
     status_line: str = "",
 ) -> str:
     """
-    Build a concise, easy-to-scan Myanmar admin payment notification showing only key info.
+    Build a concise, easy-to-scan Myanmar HTML admin payment notification showing only key info.
     Drive evidence links stay in Google Sheets rather than cluttering Telegram alerts.
     Automatically omits noisy raw OCR footer text unless a key field failed to parse.
     """
@@ -737,25 +736,25 @@ def format_admin_payment_card(
     verdict = verification.get("verdict", "MANUAL_CHECK")
     if verdict == "FAKE":
         header = (
-            "🚨 *သတိပေးချက် — ပြေစာအတု ဖြစ်နိုင်သည်*\n"
-            "_Admin မှ ကိုယ်တိုင် သေချာစစ်ဆေးပြီးမှ အတည်ပြုပါ_"
+            "🚨 <b>သတိပေးချက် — ပြေစာအတု ဖြစ်နိုင်သည်</b>\n"
+            "<i>Admin မှ ကိုယ်တိုင် သေချာစစ်ဆေးပြီးမှ အတည်ပြုပါ</i>"
         )
     elif verdict == "MANUAL_CHECK":
         header = (
-            "⚠️ *သတိပေးချက် — ကိုယ်တိုင်စစ်ဆေးပါ*\n"
-            "_ပြေစာအချက်အလက် အချို့ ဖတ်မရပါ_"
+            "⚠️ <b>သတိပေးချက် — ကိုယ်တိုင်စစ်ဆေးပါ</b>\n"
+            "<i>ပြေစာအချက်အလက် အချို့ ဖတ်မရပါ</i>"
         )
     else:
         header = (
-            "🔔 *အော်ဒါအသစ် — ငွေလွှဲပြီး*\n"
-            "✅ *စစ်ဆေးပြီး (ပမာဏ/အချိန် မှန်ကန်)*"
+            "🔔 <b>အော်ဒါအသစ် — ငွေလွှဲပြီး</b>\n"
+            "✅ <b>စစ်ဆေးပြီး (ပမာဏ/အချိန် မှန်ကန်)</b>"
         )
 
-    oid = sanitize_code(order.get("order_id", ""))
-    product = escape_md(order.get("product_type", ""))
-    plan_name = escape_md(order.get("plan_name", ""))
-    uname = escape_md(username or order.get("username") or "N/A")
-    uid = user_id or order.get("user_id", "")
+    oid = esc(order.get("order_id", ""))
+    product = esc(order.get("product_type", ""))
+    plan_name = esc(order.get("plan_name", ""))
+    uname = esc(username or order.get("username") or "N/A")
+    uid = esc(user_id or order.get("user_id", ""))
     email = str(order.get("customer_email", "")).strip()
 
     is_order_dict = (ocr_data is None) or (ocr_data is order) or ("order_id" in ocr_data)
@@ -767,33 +766,35 @@ def format_admin_payment_card(
     lines: List[str] = [
         header,
         "",
-        f"🆔 `{oid}` · *{product}* ({plan_name})",
-        f"👤 @{uname} (`{uid}`)",
+        f"🆔 <code>{oid}</code> · <b>{product}</b> ({plan_name})",
+        f"👤 @{uname} (<code>{uid}</code>)",
     ]
     if email:
-        lines.append(f"📧 Email: `{sanitize_code(email)}`")
-    lines.append(f"💳 နည်းလမ်း: {escape_md(display_method)}")
+        lines.append(f"📧 Email: <code>{esc(email)}</code>")
+    lines.append(f"💳 နည်းလမ်း: {esc(display_method)}")
     if status_line:
-        lines.append(f"📌 အခြေအနေ: {escape_md(status_line)}")
+        lines.append(f"📌 အခြေအနေ: {esc(status_line)}")
 
-    lines.append(format_verification_alert(verification))
+    alert_box = format_verification_alert(verification)
+    if alert_box:
+        lines.append(alert_box)
 
     if tx_no:
-        lines.append(f"🧾 Tran No: `{sanitize_code(tx_no)}`")
+        lines.append(f"🧾 Tran No: <code>{esc(tx_no)}</code>")
     if sheets_warning:
-        lines.append(sheets_warning)
+        lines.append(esc(sheets_warning) if "<" not in sheets_warning else sheets_warning)
 
     card = "\n".join(lines)
 
     # Show raw OCR snippet ONLY when auto-check needed manual help (e.g. unread amount/time or missing Tran No)
     raw_text = str(src.get("raw_text") or src.get("ss_text") or "").strip()
     if raw_text and (verification.get("verdict") == "MANUAL_CHECK" or not tx_no):
-        overhead = len(card) + len("\n📄 SS Text:\n```\n\n```")
+        overhead = len(card) + len("\n📄 SS Text:\n<pre></pre>")
         avail = max(0, 1015 - overhead)
         if avail >= 30:
-            clean_txt = sanitize_code(raw_text)
+            clean_txt = esc(raw_text)
             if len(clean_txt) > avail:
                 clean_txt = clean_txt[: max(0, avail - 3)] + "..."
-            card += f"\n📄 SS Text:\n```\n{clean_txt}\n```"
+            card += f"\n📄 SS Text:\n<pre>{clean_txt}</pre>"
 
-    return card[:1020]
+    return truncate_html(card, 1020)
