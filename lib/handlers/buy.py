@@ -494,6 +494,9 @@ def _receive_screenshot(
         except Exception as e:
             print(f"Drive upload error for order {order['order_id']}: {e}")
 
+    sent_ts = getattr(message, "date", None) or int(sheets._corrected_utcnow().timestamp())
+    ss_sent_at = ocr.format_mmt_time(sent_ts)
+
     sheets_warning = ""
     try:
         sheets.attach_screenshot(
@@ -503,6 +506,7 @@ def _receive_screenshot(
             ocr_data=ocr_data,
             row_idx=order.get("_row_idx"),
             drive_url=drive_url,
+            ss_sent_at=ss_sent_at,
         )
     except Exception as e:
         print(f"Sheets attach_screenshot error for order {order['order_id']}: {e}")
@@ -519,6 +523,7 @@ def _receive_screenshot(
         drive_url=drive_url,
         sheets_warning=sheets_warning,
         is_document=is_document,
+        sent_at=sent_ts,
     )
 
     send_markdown_safe(
@@ -547,15 +552,19 @@ def _notify_admin_order(
     drive_url: str = "",
     sheets_warning: str = "",
     is_document: bool = False,
+    sent_at=None,
 ):
-    """Notify admin with the payment screenshot, extracted SS details, Drive link, and buttons."""
+    """Notify admin with the payment screenshot, verification alert, extracted SS details, Drive link, and buttons."""
     try:
         customer_email = str(order.get("customer_email", "")).strip()
         email_line = f"\nEmail    `{sanitize_code(customer_email)}`" if customer_email else ""
         username = getattr(from_user, "username", None) or order.get("username") or "N/A"
         user_id = getattr(from_user, "id", None) or order.get("user_id", "")
 
-        caption = ORDER_NOTIFICATION.format(
+        verification = ocr.verify_payment_screenshot(order, ocr_data=ocr_data, sent_at=sent_at)
+        banner = "🚨 *SUSPECTED FAKE PAYMENT — CHECK MANUALLY*\n" if verification["is_fake"] else ""
+
+        caption = banner + ORDER_NOTIFICATION.format(
             order_id=sanitize_code(order["order_id"]),
             username=escape_md(username),
             user_id=user_id,
@@ -569,6 +578,10 @@ def _notify_admin_order(
             caption += f"\nDrive    {drive_url}"
         if sheets_warning:
             caption += f"\n{sheets_warning}"
+
+        verify_block = ocr.format_verification_alert(verification)
+        if verify_block:
+            caption += verify_block
 
         remaining = max(0, 1020 - len(caption))
         ocr_block = ocr.format_ocr_details(ocr_data, max_caption_remaining=remaining)

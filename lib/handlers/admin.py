@@ -328,7 +328,11 @@ def register(bot: telebot.TeleBot):
         email_line = f"\nEmail:     `{sanitize_code(email)}`" if email else ""
         drive_url = str(order.get("ss_drive_link", "")).strip()
         drive_line = f"\nDrive:     {drive_url}" if drive_url else ""
-        text = f"""🧾 *Order Details*
+
+        verification = ocr.verify_payment_screenshot(order, ocr_data=ocr_data) if file_id else None
+        banner = "🚨 *SUSPECTED FAKE PAYMENT — CHECK MANUALLY*\n" if (verification and verification["is_fake"]) else ""
+
+        text = f"""{banner}🧾 *Order Details*
 ━━━━━━━━━━━━━━━━━━━
 Order ID:  `{sanitize_code(order['order_id'])}`
 User:      @{escape_md(order.get('username') or 'N/A')} (`{order['user_id']}`)
@@ -338,6 +342,10 @@ Amount:    {order['amount']} MMK
 Method:    {escape_md(order.get('payment_method') or 'Not specified')}{email_line}{drive_line}
 Status:    {escape_md(order['status'])}
 Created:   {escape_md(order.get('created_at', ''))}"""
+
+        verify_block = ocr.format_verification_alert(verification)
+        if verify_block:
+            text += verify_block
 
         remaining = max(0, 1020 - len(text))
         ocr_block = ocr.format_ocr_details(ocr_data, max_caption_remaining=remaining)

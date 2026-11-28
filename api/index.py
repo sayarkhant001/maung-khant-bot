@@ -52,7 +52,7 @@ def cron():
 
 @app.route("/api/debug", methods=["GET"])
 def debug():
-    result = {"version": "2026-11-28-full-prod"}
+    result = {"version": "2026-11-28-ss-verify"}
 
     # 1. Check raw env vars
     result["env_BOT_TOKEN"]    = "SET" if os.getenv("BOT_TOKEN") else "MISSING"

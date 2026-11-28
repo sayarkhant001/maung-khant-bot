@@ -33,7 +33,7 @@ SHEET_SCHEMAS = {
         "screenshot_file_id", "created_at", "expires_at",
         "admin_note", "verified_at", "subscription_id", "customer_email",
         "ss_tx_time", "ss_tx_no", "ss_amount", "ss_method", "ss_text",
-        "ss_drive_link"
+        "ss_drive_link", "ss_sent_at"
     ],
     "subscriptions": [
         "id", "user_id", "chat_id", "username", "product_type", "plan_name",

@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import os
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -168,9 +169,9 @@ def _extract_tx_time(norm_text: str) -> str:
     joined = "\n".join(lines)
 
     time_patterns = [
-        # Numeric DD/MM/YYYY HH:MM:SS or YYYY-MM-DD HH:MM:SS
-        r"\b(\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)\b",
-        r"\b(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)\b",
+        # Numeric DD/MM/YYYY HH:MM:SS or DD-MM-YYYY or YYYY-MM-DD HH:MM:SS
+        r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)\b",
+        r"\b(\d{4}[/-]\d{2}[/-]\d{2}\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)\b",
         # Burmese/English month format e.g. "24 Nov 2026 . 9:52 PM" or "16 Oct 2026 စ 8:47"
         r"\b([0-3]?\d\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}[^\d\n]{1,6}\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)\b",
         # Labelled fallback
@@ -426,3 +427,279 @@ def format_ocr_details(
                 clean_txt = clean_txt[: max(0, avail - 3)] + "..."
             block += f"\nSS Texts:\n```\n{clean_txt}\n```"
     return block
+
+
+# ─── Payment Verification (Amount + Timestamp Integrity) ──────────────────────
+
+MMT = timezone(timedelta(hours=6, minutes=30))
+
+_MONTH_MAP = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
+def parse_ocr_amount(val: Any) -> Optional[float]:
+    """Parse an order or OCR receipt amount string (e.g. '26,000.00 MMK') into a float."""
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = normalize_burmese_text(str(val)).strip()
+    if not s or s.upper() == "N/A":
+        return None
+    m = re.search(r"([\d,]+(?:\.\d{1,2})?)", s)
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _fmt_mmk(val: float) -> str:
+    """Format an amount as '26,000 MMK' (or 2 decimals if non-integer)."""
+    if abs(val - round(val)) < 0.01:
+        return f"{val:,.0f} MMK"
+    return f"{val:,.2f} MMK"
+
+
+def _build_dt(
+    year: int, month: int, day: int, hour: int, minute: int, second: int = 0, ampm: Optional[str] = None
+) -> Optional[datetime]:
+    if ampm:
+        tag = ampm.upper()
+        if tag == "PM" and 1 <= hour < 12:
+            hour += 12
+        elif tag == "AM" and hour == 12:
+            hour = 0
+    try:
+        return datetime(year, month, day, hour, minute, second)
+    except ValueError:
+        return None
+
+
+def parse_ocr_datetime(tx_time_str: Any) -> Optional[datetime]:
+    """
+    Parse OCR transaction time (assumed Myanmar Time, UTC+06:30) into a naive MMT datetime.
+    Supports KBZPay DD/MM/YYYY HH:MM:SS, YYYY-MM-DD HH:MM:SS, and WavePay '24 Nov 2026 • 9:52 PM'.
+    """
+    if isinstance(tx_time_str, datetime):
+        if tx_time_str.tzinfo is not None:
+            return tx_time_str.astimezone(MMT).replace(tzinfo=None)
+        return tx_time_str
+    s = normalize_burmese_text(str(tx_time_str or "")).strip()
+    if not s or s.upper() == "N/A":
+        return None
+
+    m = re.search(
+        r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\D+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AP]M))?\b",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        d, mo, y, hh, mm, ss, ap = m.groups()
+        return _build_dt(int(y), int(mo), int(d), int(hh), int(mm), int(ss or 0), ap)
+
+    m = re.search(
+        r"\b(\d{4})[/-](\d{1,2})[/-](\d{1,2})\D+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AP]M))?\b",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        y, mo, d, hh, mm, ss, ap = m.groups()
+        return _build_dt(int(y), int(mo), int(d), int(hh), int(mm), int(ss or 0), ap)
+
+    m = re.search(
+        r"\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+(\d{4})\D+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AP]M))?\b",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        d, mon_txt, y, hh, mm, ss, ap = m.groups()
+        mo = _MONTH_MAP.get(mon_txt[:3].lower())
+        if mo:
+            return _build_dt(int(y), mo, int(d), int(hh), int(mm), int(ss or 0), ap)
+
+    return None
+
+
+def parse_sent_datetime(sent_at: Any) -> Optional[datetime]:
+    """Convert a Telegram Unix epoch, datetime, or Sheet timestamp into a naive MMT datetime."""
+    if sent_at in (None, ""):
+        return None
+    if isinstance(sent_at, datetime):
+        dt = sent_at.replace(tzinfo=timezone.utc) if sent_at.tzinfo is None else sent_at
+        return dt.astimezone(MMT).replace(tzinfo=None)
+    if isinstance(sent_at, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(sent_at), tz=timezone.utc).astimezone(MMT).replace(tzinfo=None)
+        except (ValueError, OSError, OverflowError):
+            return None
+
+    s = str(sent_at).strip()
+    if not s:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", s):
+        try:
+            return datetime.fromtimestamp(float(s), tz=timezone.utc).astimezone(MMT).replace(tzinfo=None)
+        except (ValueError, OSError, OverflowError):
+            return None
+
+    low = s.lower()
+    is_mmt = "mmt" in low or "+06:30" in low
+    is_utc = "utc" in low or low.endswith("z") or "+00:00" in low
+    cleaned = re.sub(r"\s*(?:\(?\+06:30\)?|\+00:00|mmt|utc|z)\s*$", "", s, flags=re.IGNORECASE).strip()
+
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            parsed = datetime.strptime(cleaned, fmt)
+            if is_mmt:
+                return parsed
+            # Bare ISO/Sheet timestamps and explicit UTC convert UTC -> MMT
+            _ = is_utc
+            return parsed + timedelta(hours=6, minutes=30)
+        except ValueError:
+            continue
+    return None
+
+
+def format_mmt_time(sent_at: Any = None) -> str:
+    """Format a sending timestamp as 'YYYY-MM-DD HH:MM:SS MMT'."""
+    dt = parse_sent_datetime(sent_at)
+    if dt is None:
+        dt = datetime.now(timezone.utc).astimezone(MMT).replace(tzinfo=None)
+    return dt.strftime("%Y-%m-%d %H:%M:%S MMT")
+
+
+def verify_payment_screenshot(
+    order: Dict[str, Any],
+    ocr_data: Optional[Dict[str, Any]] = None,
+    sent_at: Any = None,
+) -> Dict[str, Any]:
+    """
+    Validate extracted screenshot amount and timestamp against the order & sending time:
+    - If SS amount != order amount -> fake
+    - If SS transaction time > SS sending time (MMT) -> fake
+    - If either field cannot be read/verified -> admin must check manually
+    """
+    src = ocr_data or order or {}
+    order_amt = parse_ocr_amount(order.get("amount"))
+    if order_amt is not None and order_amt <= 0:
+        order_amt = None
+
+    ss_amt = parse_ocr_amount(src.get("amount") or src.get("ss_amount"))
+    if ss_amt is not None and ss_amt <= 0:
+        ss_amt = None
+
+    if order_amt is None:
+        amount_status = "unknown"
+    elif ss_amt is None:
+        amount_status = "unreadable"
+    elif abs(ss_amt - order_amt) >= 0.01:
+        amount_status = "mismatch"
+    else:
+        amount_status = "match"
+
+    ss_dt = parse_ocr_datetime(src.get("transaction_time") or src.get("ss_tx_time"))
+    sent_raw = sent_at if sent_at not in (None, "") else (order.get("ss_sent_at") or "")
+    sent_dt = parse_sent_datetime(sent_raw)
+
+    if ss_dt is None:
+        time_status = "unreadable"
+    elif sent_dt is None:
+        time_status = "unknown"
+    elif ss_dt > sent_dt:
+        time_status = "future"
+    else:
+        time_status = "ok"
+
+    fake_reasons: List[str] = []
+    manual_reasons: List[str] = []
+
+    if amount_status == "mismatch":
+        fake_reasons.append(
+            f"Amount mismatch (Order: {_fmt_mmk(order_amt)} vs SS: {_fmt_mmk(ss_amt)})"
+        )
+    elif amount_status == "unreadable":
+        manual_reasons.append(
+            f"SS amount could not be read (Order: {_fmt_mmk(order_amt)})"
+            if order_amt is not None
+            else "SS amount could not be read"
+        )
+
+    if time_status == "future":
+        fake_reasons.append(
+            f"SS time is LATER than sending time ({ss_dt.strftime('%d %b %Y %H:%M:%S')} > {sent_dt.strftime('%d %b %Y %H:%M:%S')} MMT)"
+        )
+    elif time_status == "unreadable":
+        manual_reasons.append("SS transaction time could not be read")
+    elif time_status == "unknown":
+        manual_reasons.append("SS sending time unavailable")
+
+    is_fake = bool(fake_reasons)
+    needs_manual_check = is_fake or bool(manual_reasons)
+    verdict = "FAKE" if is_fake else ("MANUAL_CHECK" if needs_manual_check else "PASS")
+
+    return {
+        "verdict": verdict,
+        "is_fake": is_fake,
+        "needs_manual_check": needs_manual_check,
+        "amount_status": amount_status,
+        "time_status": time_status,
+        "order_amount": order_amt,
+        "ss_amount": ss_amt,
+        "ss_dt": ss_dt,
+        "sent_dt": sent_dt,
+        "ss_time_str": ss_dt.strftime("%Y-%m-%d %H:%M:%S MMT") if ss_dt else "",
+        "sent_time_str": sent_dt.strftime("%Y-%m-%d %H:%M:%S MMT") if sent_dt else "",
+        "reasons": fake_reasons + manual_reasons,
+    }
+
+
+def format_verification_alert(verification: Optional[Dict[str, Any]]) -> str:
+    """Format the auto-check verdict and details for Telegram Markdown admin alerts."""
+    if not verification:
+        return ""
+
+    verdict = verification.get("verdict", "MANUAL_CHECK")
+    order_amt = verification.get("order_amount")
+    ss_amt = verification.get("ss_amount")
+    ss_dt = verification.get("ss_dt")
+    sent_dt = verification.get("sent_dt")
+
+    order_str = _fmt_mmk(order_amt) if order_amt is not None else "N/A"
+    ss_str = _fmt_mmk(ss_amt) if ss_amt is not None else "N/A"
+    ss_disp = ss_dt.strftime("%Y-%m-%d %H:%M:%S") if ss_dt else "N/A"
+    sent_disp = sent_dt.strftime("%Y-%m-%d %H:%M:%S") if sent_dt else "N/A"
+
+    lines: List[str] = [""]
+    if verdict == "FAKE":
+        lines.append("🚨 *PAYMENT ALERT: FAKE / MISMATCH — CHECK MANUALLY*")
+    elif verdict == "MANUAL_CHECK":
+        lines.append("⚠️ *PAYMENT ALERT: MANUAL CHECK NEEDED*")
+    else:
+        lines.append("✅ *Auto-Verification Passed*")
+
+    amt_st = verification.get("amount_status")
+    if amt_st == "match":
+        lines.append(f"✅ Amount: Match ({escape_md(order_str)})")
+    elif amt_st == "mismatch":
+        lines.append(f"❌ Amount: MISMATCH (Order {escape_md(order_str)} vs SS {escape_md(ss_str)})")
+    else:
+        lines.append(f"⚠️ Amount: Unread on SS (Order {escape_md(order_str)})")
+
+    time_st = verification.get("time_status")
+    if time_st == "ok":
+        lines.append(f"✅ Time: OK (SS {escape_md(ss_disp)} <= Sent {escape_md(sent_disp)} MMT)")
+    elif time_st == "future":
+        lines.append(f"❌ Time: SS LATER than Sent ({escape_md(ss_disp)} > {escape_md(sent_disp)} MMT)")
+    elif time_st == "unreadable":
+        lines.append(f"⚠️ Time: Unread on SS (Sent {escape_md(sent_disp)} MMT)")
+    else:
+        lines.append(f"⚠️ Time: Sent time unavailable (SS {escape_md(ss_disp)} MMT)")
+
+    if verification.get("needs_manual_check"):
+        lines.append("👉 _Admin action: Check screenshot manually before approving!_")
+
+    return "\n".join(lines)

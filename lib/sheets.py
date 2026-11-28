@@ -77,7 +77,7 @@ SHEET_SCHEMAS = {
         "screenshot_file_id", "created_at", "expires_at",
         "admin_note", "verified_at", "subscription_id", "customer_email",
         "ss_tx_time", "ss_tx_no", "ss_amount", "ss_method", "ss_text",
-        "ss_drive_link"
+        "ss_drive_link", "ss_sent_at"
     ],
     "subscriptions": [
         "id", "user_id", "chat_id", "username", "product_type", "plan_name",
@@ -213,7 +213,7 @@ def _sheet_to_dicts(ws: gspread.Worksheet) -> List[Dict[str, Any]]:
 def _orders_to_dicts() -> List[Dict[str, Any]]:
     """Return all order rows while preserving zero-padded order IDs and transaction numbers."""
     ws = get_sheet("orders")
-    records = ws.get_all_records(default_blank="", numericise_ignore=[1, 17, 18, 19, 20, 21, 22])
+    records = ws.get_all_records(default_blank="", numericise_ignore=[1, 17, 18, 19, 20, 21, 22, 23])
     for idx, r in enumerate(records):
         r["order_id"] = _normalize_order_id(r.get("order_id", ""))
         r["_row_idx"] = idx + 2
@@ -481,6 +481,7 @@ def attach_screenshot(
     ocr_data: Optional[Dict[str, Any]] = None,
     row_idx: Optional[int] = None,
     drive_url: str = "",
+    ss_sent_at: str = "",
 ):
     fields: Dict[str, Any] = {
         "screenshot_file_id": file_id,
@@ -497,6 +498,8 @@ def attach_screenshot(
         })
     if drive_url:
         fields["ss_drive_link"] = str(drive_url)
+    if ss_sent_at:
+        fields["ss_sent_at"] = str(ss_sent_at)
     update_order(order_id, row_idx=row_idx, **fields)
 
 
