@@ -577,7 +577,11 @@ def _notify_admin_order(
             file_id,
             caption,
             is_document=is_document,
-            reply_markup=admin_order_keyboard(order["order_id"]),
+            reply_markup=admin_order_keyboard(
+                order["order_id"],
+                email=str(order.get("customer_email", "")).strip(),
+                tx_no=ocr.extract_tx_no(order, ocr_data=ocr_data),
+            ),
         )
     except Exception as e:
         print(f"Admin notification error for order {order.get('order_id')}: {e}")

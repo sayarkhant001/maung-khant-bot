@@ -176,9 +176,26 @@ def payment_methods_keyboard(methods: List[Dict], order_id: str) -> types.Inline
     return markup
 
 
-def admin_order_keyboard(order_id: str) -> types.InlineKeyboardMarkup:
+def _copy_button(label: str, copy_value: str) -> types.InlineKeyboardButton:
+    """Create a Telegram native CopyText inline button compatible with pyTelegramBotAPI 4.14+ and 4.36+."""
+    val = str(copy_value).strip()[:256]
+    if hasattr(types, "CopyTextButton"):
+        return types.InlineKeyboardButton(label, copy_text=types.CopyTextButton(text=val))
+    btn = types.InlineKeyboardButton(label)
+    btn.to_dict = lambda: {"text": label, "copy_text": {"text": val}}
+    return btn
+
+
+def admin_order_keyboard(order_id: str, email: str = "", tx_no: str = "") -> types.InlineKeyboardMarkup:
     markup = types.InlineKeyboardMarkup(row_width=2)
-    markup.add(
+    copy_row = []
+    if str(email or "").strip():
+        copy_row.append(_copy_button("📋 Copy Email", email))
+    if str(tx_no or "").strip():
+        copy_row.append(_copy_button("📋 Copy Tran ID", tx_no))
+    if copy_row:
+        markup.row(*copy_row)
+    markup.row(
         types.InlineKeyboardButton("✅ အတည်ပြု", callback_data=f"admin_approve_{order_id}"),
         types.InlineKeyboardButton("❌ ငြင်းပယ်", callback_data=f"admin_decline_{order_id}"),
     )

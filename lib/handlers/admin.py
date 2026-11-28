@@ -337,7 +337,11 @@ def register(bot: telebot.TeleBot):
             status_line=str(order.get("status", "")),
         )
 
-        markup = admin_order_keyboard(order["order_id"])
+        markup = admin_order_keyboard(
+            order["order_id"],
+            email=str(order.get("customer_email", "")).strip(),
+            tx_no=ocr.extract_tx_no(order, ocr_data=ocr_data),
+        )
         markup.add(types.InlineKeyboardButton("⬅️ နောက်သို့", callback_data="admin_pending"))
 
         # Send screenshot if available

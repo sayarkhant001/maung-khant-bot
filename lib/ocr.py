@@ -708,6 +708,15 @@ def format_verification_alert(verification: Optional[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def extract_tx_no(order: Optional[Dict[str, Any]], ocr_data: Optional[Dict[str, Any]] = None) -> str:
+    """Return extracted transaction number without mixing stored order vs fresh OCR dicts."""
+    is_order_dict = (ocr_data is None) or (ocr_data is order) or (isinstance(ocr_data, dict) and "order_id" in ocr_data)
+    src = (order or {}) if is_order_dict else (ocr_data or {})
+    return str(
+        src.get("ss_tx_no") if is_order_dict else (src.get("transaction_no") or src.get("ss_tx_no") or "")
+    ).strip()
+
+
 def format_admin_payment_card(
     order: Dict[str, Any],
     verification: Dict[str, Any],
@@ -721,8 +730,10 @@ def format_admin_payment_card(
 ) -> str:
     """
     Build a concise, easy-to-scan Myanmar admin payment notification showing only key info.
+    Drive evidence links stay in Google Sheets rather than cluttering Telegram alerts.
     Automatically omits noisy raw OCR footer text unless a key field failed to parse.
     """
+    _ = drive_url  # kept for backwards compatibility; stored in Sheets, omitted from chat alert
     verdict = verification.get("verdict", "MANUAL_CHECK")
     if verdict == "FAKE":
         header = (
@@ -751,7 +762,7 @@ def format_admin_payment_card(
     src = (order or {}) if is_order_dict else (ocr_data or {})
     ss_method = str(src.get("ss_method") if is_order_dict else (src.get("payment_method") or src.get("ss_method") or "")).strip()
     display_method = payment_method or ss_method or order.get("payment_method") or "မရွေးရသေး"
-    tx_no = str(src.get("ss_tx_no") if is_order_dict else (src.get("transaction_no") or src.get("ss_tx_no") or "")).strip()
+    tx_no = extract_tx_no(order, ocr_data=ocr_data)
 
     lines: List[str] = [
         header,
@@ -769,8 +780,6 @@ def format_admin_payment_card(
 
     if tx_no:
         lines.append(f"🧾 Tran No: `{sanitize_code(tx_no)}`")
-    if drive_url:
-        lines.append(f"🔗 Drive: {drive_url}")
     if sheets_warning:
         lines.append(sheets_warning)
 
