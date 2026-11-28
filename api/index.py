@@ -24,7 +24,7 @@ def webhook():
         from api.webhook import get_bot
         update_dict = request.get_json(force=True, silent=True) or {}
         update = telebot.types.Update.de_json(update_dict)
-        if update:
+        if update and getattr(update, "update_id", None) is not None:
             get_bot().process_new_updates([update])
         return jsonify({"ok": True})
     except Exception as e:
@@ -48,7 +48,7 @@ def cron():
 
 @app.route("/api/debug", methods=["GET"])
 def debug():
-    result = {"version": "2026-11-27-py-ocr-fast"}
+    result = {"version": "2026-11-28-py-ocr-drive"}
 
     # 1. Check raw env vars
     result["env_BOT_TOKEN"]    = "SET" if os.getenv("BOT_TOKEN") else "MISSING"
@@ -56,12 +56,17 @@ def debug():
     result["env_SPREADSHEET"]  = "SET" if os.getenv("GOOGLE_SPREADSHEET_ID") else "MISSING"
     result["env_SA_JSON"]      = "SET" if os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON_BASE64") else "MISSING"
 
-    # 2. Check OCR engine
+    # 2. Check OCR & Drive readiness
     try:
         from lib import ocr
         result["ocr"] = ocr.health_check()
     except Exception as e:
         result["ocr_error"] = str(e)
+    try:
+        from lib import drive
+        result["drive"] = drive.health_check()
+    except Exception as e:
+        result["drive_error"] = str(e)
 
     # 2. Load config
     try:

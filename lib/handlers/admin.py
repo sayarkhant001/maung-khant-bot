@@ -270,6 +270,8 @@ def register(bot: telebot.TeleBot):
 
         email = str(order.get("customer_email", "")).strip()
         email_line = f"\nEmail:     `{sanitize_code(email)}`" if email else ""
+        drive_url = str(order.get("ss_drive_link", "")).strip()
+        drive_line = f"\nDrive:     {drive_url}" if drive_url else ""
         text = f"""🧾 *Order Details*
 ━━━━━━━━━━━━━━━━━━━
 Order ID:  `{sanitize_code(order['order_id'])}`
@@ -277,7 +279,7 @@ User:      @{escape_md(order.get('username') or 'N/A')} (`{order['user_id']}`)
 Product:   {escape_md(order['product_type'])}
 Plan:      {escape_md(order['plan_name'])}
 Amount:    {order['amount']} MMK
-Method:    {escape_md(order.get('payment_method') or 'Not specified')}{email_line}
+Method:    {escape_md(order.get('payment_method') or 'Not specified')}{email_line}{drive_line}
 Status:    {escape_md(order['status'])}
 Created:   {escape_md(order.get('created_at', ''))}"""
 

@@ -8,7 +8,7 @@ import traceback
 import telebot
 from telebot import types
 
-from lib import sheets, config, ocr
+from lib import sheets, config, ocr, drive
 from lib.messages import (
     BUY_MENU, ZOOM_CATEGORY_TEXT, CANVA_CATEGORY_TEXT,
     PAYMENT_INSTRUCTIONS, ORDER_PENDING_MANUAL, ORDER_NOTIFICATION,
@@ -394,6 +394,17 @@ def _show_checkout(bot, chat_id, sheet_name, product_type, plan_id, user, custom
     )
 
 
+def _download_telegram_file(bot, file_id: str) -> tuple[bytes, str]:
+    """Download Telegram photo/document once so OCR and Drive share the same bytes."""
+    try:
+        file_info = bot.get_file(file_id)
+        data = bot.download_file(file_info.file_path)
+        return data, (file_info.file_path or "")
+    except Exception as e:
+        print(f"Telegram file download error for {file_id}: {e}")
+        return b"", ""
+
+
 def _receive_screenshot(
     bot,
     message,
@@ -420,12 +431,23 @@ def _receive_screenshot(
         )
         return
 
+    image_bytes, file_path = _download_telegram_file(bot, file_id)
+
     # Analyze screenshot text/fields without blocking or failing the submission
     ocr_data = None
-    try:
-        ocr_data = ocr.analyze_payment_screenshot(bot, file_id)
-    except Exception as e:
-        print(f"OCR error for order {order['order_id']}: {e}")
+    if image_bytes:
+        try:
+            ocr_data = ocr.analyze_screenshot_bytes(image_bytes, file_path=file_path)
+            if ocr_data.get("ok") and not ocr_data.get("payment_method") and ocr_data.get("raw_text"):
+                try:
+                    known_methods = sheets.get_active_payment_methods()
+                    detected_pm = ocr._detect_payment_method(ocr_data["raw_text"], known_methods=known_methods)
+                    if detected_pm:
+                        ocr_data["payment_method"] = detected_pm
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"OCR error for order {order['order_id']}: {e}")
 
     payment_method = str(order.get("payment_method", "")).strip() or st_method
     if not payment_method and ocr_data and ocr_data.get("payment_method"):
@@ -433,15 +455,38 @@ def _receive_screenshot(
         if detected and detected.lower() != "unknown":
             payment_method = detected
 
-    sheets.attach_screenshot(
-        order["order_id"],
-        file_id,
-        payment_method,
-        ocr_data=ocr_data,
-        row_idx=order.get("_row_idx"),
-    )
+    # Upload screenshot evidence to Google Drive (if configured), never blocking admin alert
+    drive_url = ""
+    if image_bytes:
+        try:
+            username = getattr(message.from_user, "username", None) or order.get("username") or ""
+            drv_res = drive.upload_payment_screenshot(
+                image_bytes=image_bytes,
+                order_id=order["order_id"],
+                payment_method=payment_method or "payment",
+                username=username,
+                file_path=file_path,
+            )
+            if drv_res.get("ok"):
+                drive_url = drv_res.get("file_url", "")
+        except Exception as e:
+            print(f"Drive upload error for order {order['order_id']}: {e}")
 
-    # Notify admin first so an alert is never lost on serverless timeout
+    sheets_warning = ""
+    try:
+        sheets.attach_screenshot(
+            order["order_id"],
+            file_id,
+            payment_method,
+            ocr_data=ocr_data,
+            row_idx=order.get("_row_idx"),
+            drive_url=drive_url,
+        )
+    except Exception as e:
+        print(f"Sheets attach_screenshot error for order {order['order_id']}: {e}")
+        sheets_warning = "⚠️ Note: Google Sheet update failed temporarily."
+
+    # Notify admin first so an alert is never lost on transient Sheets error or timeout
     _notify_admin_order(
         bot=bot,
         order=order,
@@ -449,6 +494,8 @@ def _receive_screenshot(
         payment_method=payment_method,
         from_user=message.from_user,
         ocr_data=ocr_data,
+        drive_url=drive_url,
+        sheets_warning=sheets_warning,
         is_document=is_document,
     )
 
@@ -475,9 +522,11 @@ def _notify_admin_order(
     payment_method: str,
     from_user,
     ocr_data=None,
+    drive_url: str = "",
+    sheets_warning: str = "",
     is_document: bool = False,
 ):
-    """Notify admin with the payment screenshot, extracted SS details, and approve/decline buttons."""
+    """Notify admin with the payment screenshot, extracted SS details, Drive link, and buttons."""
     try:
         customer_email = str(order.get("customer_email", "")).strip()
         email_line = f"\nEmail    `{sanitize_code(customer_email)}`" if customer_email else ""
@@ -494,6 +543,10 @@ def _notify_admin_order(
             method=escape_md(payment_method or "Not selected"),
             email_line=email_line,
         )
+        if drive_url:
+            caption += f"\nDrive    {drive_url}"
+        if sheets_warning:
+            caption += f"\n{sheets_warning}"
 
         remaining = max(0, 1020 - len(caption))
         ocr_block = ocr.format_ocr_details(ocr_data, max_caption_remaining=remaining)

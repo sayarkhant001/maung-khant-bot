@@ -7,6 +7,7 @@ Burmese Myanmar payment receipts (KBZPay, WavePay, AYA Pay, CB Pay, UAB Pay).
 
 Never raises unhandled exceptions so admin order notifications are never blocked.
 """
+
 from __future__ import annotations
 
 import io
@@ -51,7 +52,10 @@ _TESSDATA_URLS = {
 
 def _ensure_tessdata(langs: tuple[str, ...] = ("eng", "mya")) -> str:
     """Return path to tessdata dir, downloading fast traineddata to /tmp if not bundled."""
-    if all(os.path.exists(os.path.join(_BUNDLED_TESSDATA, f"{l}.traineddata")) for l in langs):
+    if all(
+        os.path.exists(os.path.join(_BUNDLED_TESSDATA, f"{l}.traineddata"))
+        for l in langs
+    ):
         return _BUNDLED_TESSDATA
 
     os.makedirs(_CACHE_TESSDATA, exist_ok=True)
@@ -90,7 +94,9 @@ def normalize_burmese_text(text: str) -> str:
     return out
 
 
-def _detect_payment_method(norm_text: str, known_methods: Optional[List[Dict[str, Any]]] = None) -> str:
+def _detect_payment_method(
+    norm_text: str, known_methods: Optional[List[Dict[str, Any]]] = None
+) -> str:
     low = norm_text.lower()
     if any(k in low for k in ("kbzpay", "kbz pay", "kbz bank", "kpay")):
         return "KBZPay"
@@ -110,13 +116,19 @@ def _detect_payment_method(norm_text: str, known_methods: Optional[List[Dict[str
             m_name = str(m.get("name", "")).strip()
             acc = re.sub(r"\D", "", str(m.get("account_info", "")))
             holder = str(m.get("account_name", "")).strip().lower()
-            if acc and len(acc) >= 4 and (acc[-4:] in digits_only or acc in digits_only):
+            if (
+                acc
+                and len(acc) >= 4
+                and (acc[-4:] in digits_only or acc in digits_only)
+            ):
                 return m_name
             if holder and len(holder) >= 4 and holder in low:
                 return m_name
 
     # Burmese WavePay E-Receipt structural labels (even when faint WAVE footer isn't read)
-    if "လုပ်ဆောင်ချက်အိုင်ဒီ" in norm_text and ("ဝန်ဆောင်ခ" in norm_text or "အောင်မြင်ပါသည်" in norm_text):
+    if "လုပ်ဆောင်ချက်အိုင်ဒီ" in norm_text and (
+        "ဝန်ဆောင်ခ" in norm_text or "အောင်မြင်ပါသည်" in norm_text
+    ):
         return "WavePay"
 
     return ""
@@ -124,6 +136,7 @@ def _detect_payment_method(norm_text: str, known_methods: Optional[List[Dict[str
 
 def _extract_tx_no(norm_text: str, ascii_text: str = "") -> str:
     """Extract transaction number, preferring clean ASCII OCR digits when valid."""
+
     def _find_in(src: str) -> str:
         tx_patterns = [
             # Labelled transaction ID on the same line, must contain at least one digit
@@ -135,7 +148,10 @@ def _extract_tx_no(norm_text: str, ascii_text: str = "") -> str:
             for m in re.finditer(pat, src, flags=re.IGNORECASE):
                 cand = m.group(1).strip()
                 # Skip Myanmar phone numbers starting with 09 or shop account phone numbers
-                if cand.startswith(("09", "9941197735", "9981059064")) and len(cand) <= 11:
+                if (
+                    cand.startswith(("09", "9941197735", "9981059064"))
+                    and len(cand) <= 11
+                ):
                     continue
                 return cand
         return ""
@@ -172,7 +188,7 @@ def _extract_tx_time(norm_text: str) -> str:
 
         # If AM/PM wrapped to one of the next two lines, append it
         if not re.search(r"\b[AP]M\b", cleaned, flags=re.IGNORECASE):
-            after = joined[m.end():].splitlines()[:3]
+            after = joined[m.end() :].splitlines()[:3]
             for nxt in after:
                 am_m = re.search(r"\b(AM|PM)\b", nxt, flags=re.IGNORECASE)
                 if am_m:
@@ -216,7 +232,9 @@ def parse_receipt_text(
     norm_combined = normalize_burmese_text(combined)
 
     method = _detect_payment_method(norm_combined, known_methods=known_methods)
-    tx_no = _extract_tx_no(norm_combined, ascii_text=normalize_burmese_text(ascii_text or ""))
+    tx_no = _extract_tx_no(
+        norm_combined, ascii_text=normalize_burmese_text(ascii_text or "")
+    )
     tx_time = _extract_tx_time(norm_primary) or _extract_tx_time(norm_combined)
     amount = _extract_amount(norm_primary) or _extract_amount(norm_combined)
 
@@ -239,12 +257,24 @@ def parse_receipt_text(
     }
 
 
+def _cap_image_size(img: Image.Image, max_dim: int = 2200) -> Image.Image:
+    """Downscale overly large images so OCR never stalls or exhausts serverless memory."""
+    w, h = img.size
+    if max(w, h) > max_dim:
+        copy = img.copy()
+        copy.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        return copy
+    return img
+
+
 def _prep_mya_image(img: Image.Image) -> Image.Image:
-    """Upscale 2x and boost contrast so Burmese stacked glyphs and digits read cleanly."""
+    """Upscale up to 2x (capped at 2600px) and boost contrast so Burmese stacked glyphs read cleanly."""
     g = img.convert("L")
     w, h = g.size
-    if max(w, h) < 2600:
-        g = g.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+    longest = max(w, h)
+    if longest < 2600:
+        scale = min(2.0, 2600.0 / longest)
+        g = g.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
     return ImageEnhance.Contrast(g).enhance(1.5)
 
 
@@ -258,7 +288,7 @@ def analyze_screenshot_bytes(
         return {"ok": False, "provider": "none", "error": "Empty image"}
 
     try:
-        img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        img = _cap_image_size(Image.open(io.BytesIO(image_bytes)).convert("RGB"))
         td = _ensure_tessdata(("eng", "mya"))
 
         # Pass 1: fast English OCR (gets exact ASCII Tran No, KBZPay/AYA/CB, English dates/notes)
@@ -266,10 +296,16 @@ def analyze_screenshot_bytes(
             api.SetImage(img)
             eng_text = api.GetUTF8Text() or ""
 
-        eng_parsed = parse_receipt_text(eng_text, ascii_text=eng_text, known_methods=known_methods)
+        eng_parsed = parse_receipt_text(
+            eng_text, ascii_text=eng_text, known_methods=known_methods
+        )
 
         # If Pass 1 already cleanly extracted Time, Tran No, and Amount (e.g. KBZPay), we're done!
-        if eng_parsed["transaction_time"] and eng_parsed["transaction_no"] and eng_parsed["amount"]:
+        if (
+            eng_parsed["transaction_time"]
+            and eng_parsed["transaction_no"]
+            and eng_parsed["amount"]
+        ):
             return {
                 "ok": True,
                 "provider": "tesserocr",
@@ -325,8 +361,11 @@ def analyze_payment_screenshot(bot, file_id: str) -> Dict[str, Any]:
         if res.get("ok") and not res.get("payment_method") and res.get("raw_text"):
             try:
                 from lib import sheets
+
                 known_methods = sheets.get_active_payment_methods()
-                detected = _detect_payment_method(res["raw_text"], known_methods=known_methods)
+                detected = _detect_payment_method(
+                    res["raw_text"], known_methods=known_methods
+                )
                 if detected:
                     res["payment_method"] = detected
             except Exception:
@@ -346,7 +385,9 @@ def analyze_payment_screenshot(bot, file_id: str) -> Dict[str, Any]:
         }
 
 
-def format_ocr_details(ocr_data: Optional[Dict[str, Any]], max_caption_remaining: int = 450) -> str:
+def format_ocr_details(
+    ocr_data: Optional[Dict[str, Any]], max_caption_remaining: int = 450
+) -> str:
     """
     Format extracted screenshot fields for Telegram Markdown admin messages,
     strictly respecting Telegram's caption budget.
@@ -354,10 +395,16 @@ def format_ocr_details(ocr_data: Optional[Dict[str, Any]], max_caption_remaining
     if not ocr_data:
         return ""
 
-    tx_time = str(ocr_data.get("transaction_time") or ocr_data.get("ss_tx_time") or "").strip()
-    tx_no = str(ocr_data.get("transaction_no") or ocr_data.get("ss_tx_no") or "").strip()
+    tx_time = str(
+        ocr_data.get("transaction_time") or ocr_data.get("ss_tx_time") or ""
+    ).strip()
+    tx_no = str(
+        ocr_data.get("transaction_no") or ocr_data.get("ss_tx_no") or ""
+    ).strip()
     amount = str(ocr_data.get("amount") or ocr_data.get("ss_amount") or "").strip()
-    method = str(ocr_data.get("payment_method") or ocr_data.get("ss_method") or "").strip()
+    method = str(
+        ocr_data.get("payment_method") or ocr_data.get("ss_method") or ""
+    ).strip()
     raw_text = str(ocr_data.get("raw_text") or ocr_data.get("ss_text") or "").strip()
 
     if not any((tx_time, tx_no, amount, method, raw_text)):

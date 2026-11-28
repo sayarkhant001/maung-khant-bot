@@ -76,7 +76,8 @@ SHEET_SCHEMAS = {
         "plan_name", "amount", "status", "payment_method",
         "screenshot_file_id", "created_at", "expires_at",
         "admin_note", "verified_at", "subscription_id", "customer_email",
-        "ss_tx_time", "ss_tx_no", "ss_amount", "ss_method", "ss_text"
+        "ss_tx_time", "ss_tx_no", "ss_amount", "ss_method", "ss_text",
+        "ss_drive_link"
     ],
     "subscriptions": [
         "id", "user_id", "chat_id", "username", "product_type", "plan_name",
@@ -464,6 +465,7 @@ def attach_screenshot(
     payment_method: str,
     ocr_data: Optional[Dict[str, Any]] = None,
     row_idx: Optional[int] = None,
+    drive_url: str = "",
 ):
     fields: Dict[str, Any] = {
         "screenshot_file_id": file_id,
@@ -478,6 +480,8 @@ def attach_screenshot(
             "ss_method": str(ocr_data.get("payment_method", "") or ""),
             "ss_text": str(ocr_data.get("raw_text", "") or "")[:1000],
         })
+    if drive_url:
+        fields["ss_drive_link"] = str(drive_url)
     update_order(order_id, row_idx=row_idx, **fields)
 
 
