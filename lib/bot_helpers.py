@@ -275,15 +275,32 @@ def admin_coupons_keyboard(coupons: List[Dict]) -> types.InlineKeyboardMarkup:
 def format_subscription(sub: Dict) -> str:
     product = str(sub.get("product_type", "Unknown"))
     plan = str(sub.get("plan_name", ""))
-    expiry = sub.get("expiry_date", "N/A")
-    if isinstance(expiry, str) and len(expiry) > 10:
-        expiry = expiry[:10]
+    expiry_raw = sub.get("expiry_date", "N/A")
+    expiry = expiry_raw[:10] if isinstance(expiry_raw, str) and len(expiry_raw) > 10 else str(expiry_raw)
+
+    rem_line = ""
+    try:
+        from lib import sheets
+        exp_d = sheets.parse_sheet_date(expiry_raw)
+        if exp_d is not None:
+            expiry = exp_d.strftime("%Y-%m-%d")
+            rem = (exp_d - sheets.now_mmt().date()).days
+            if rem == 0:
+                rem_line = "⏳ ကျန်ရက်: ယနေ့ သက်တမ်းကုန်မည်\n"
+            elif rem > 0:
+                rem_line = f"⏳ ကျန်ရက်: `{rem} ရက်`\n"
+            else:
+                rem_line = f"⚠️ သက်တမ်းကုန်ပြီး (`{abs(rem)} ရက်`)\n"
+    except Exception:
+        pass
 
     icons = {"VPN": "🔐", "ZOOM": "🎥", "CANVA": "🎨"}
     icon = icons.get(product.upper(), "📦")
 
     text = f"{icon} *{escape_md(product)} — {escape_md(plan)}*\n"
     text += f"📅 သက်တမ်းကုန်: `{sanitize_code(expiry)}`\n"
+    if rem_line:
+        text += rem_line
 
     if sub.get("key_or_link"):
         text += f"🔑 Key / Link: `{sanitize_code(sub['key_or_link'])}`\n"

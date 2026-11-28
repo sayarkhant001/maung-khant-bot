@@ -40,25 +40,23 @@ def register(bot: telebot.TeleBot):
         bot.answer_callback_query(call.id, "စာရင်းပြုစုနေပါသည်...")
 
         subs = sheets._sheet_to_dicts(sheets.get_sheet("subscriptions"))
-        now = datetime.utcnow() + timedelta(seconds=getattr(sheets, '_clock_offset_seconds', 0))
+        today_mmt = sheets.now_mmt().date()
 
         active = []
+        expired_count = 0
         for s in subs:
-            if str(s.get("status","")).lower() != "active":
-                continue
-            try:
-                exp = datetime.strptime(str(s["expiry_date"])[:19], "%Y-%m-%d %H:%M:%S")
-                if exp > now:
-                    active.append(s)
-            except Exception:
-                pass
+            exp_d = sheets.parse_sheet_date(s.get("expiry_date", ""))
+            st_low = str(s.get("status", "")).lower()
+            if st_low == "active" and (exp_d is None or exp_d >= today_mmt):
+                active.append(s)
+            else:
+                expired_count += 1
 
         by_type = {}
         for s in active:
             pt = str(s.get("product_type","UNKNOWN")).upper()
             by_type[pt] = by_type.get(pt, 0) + 1
 
-        expired_count = sum(1 for s in subs if str(s.get("status","")).lower() == "expired")
         total_users = len(sheets._sheet_to_dicts(sheets.get_sheet("users")))
 
         text = (f"📊 *လက်ရှိ Subscription အစီရင်ခံစာ*\n"
@@ -140,29 +138,28 @@ def register(bot: telebot.TeleBot):
         users = {str(u.get("user_id")): u
                  for u in sheets._sheet_to_dicts(sheets.get_sheet("users"))}
 
-        offset = timedelta(seconds=getattr(sheets, '_clock_offset_seconds', 0))
-        now = datetime.utcnow() + offset
+        today_mmt = sheets.now_mmt().date()
 
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(["ID", "Username", "User ID", "Product", "Plan", "Email/Key",
                          "Status", "Start Date", "Expiry Date", "Days Left"])
 
-        for s in sorted(subs, key=lambda x: x.get("expiry_date",""), reverse=True):
+        for s in sorted(subs, key=lambda x: str(sheets.parse_sheet_date(x.get("expiry_date","")) or ""), reverse=True):
             status = str(s.get("status","")).lower()
-            if not include_expired and status != "active":
+            exp_d = sheets.parse_sheet_date(s.get("expiry_date",""))
+            days_left = (exp_d - today_mmt).days if exp_d is not None else None
+            if not include_expired and (status != "active" or (days_left is not None and days_left < 0)):
                 continue
 
             user_id = str(s.get("user_id",""))
             u = users.get(user_id, {})
             username = f"@{u.get('username','')}" if u.get("username") else user_id
 
-            try:
-                exp = datetime.strptime(str(s.get("expiry_date",""))[:19], "%Y-%m-%d %H:%M:%S")
-                days_left = (exp - now).days
+            if days_left is not None:
                 days_label = f"{days_left}d" if days_left >= 0 else "EXPIRED"
-            except Exception:
-                exp = None; days_label = "?"
+            else:
+                days_label = "?"
 
             writer.writerow([
                 s.get("id",""), username, user_id,
@@ -170,16 +167,16 @@ def register(bot: telebot.TeleBot):
                 s.get("key_or_link","") or s.get("email",""),
                 status.upper(),
                 str(s.get("created_at",""))[:10],
-                str(s.get("expiry_date",""))[:10],
+                exp_d.strftime("%Y-%m-%d") if exp_d else str(s.get("expiry_date",""))[:10],
                 days_label,
             ])
 
         output.seek(0)
         file_bytes = io.BytesIO(output.getvalue().encode("utf-8-sig"))  # utf-8-sig = Excel-safe
         label = "all" if include_expired else "active"
-        file_bytes.name = f"{label}_subscriptions_{now.strftime('%Y%m%d')}.csv"
+        file_bytes.name = f"{label}_subscriptions_{today_mmt.strftime('%Y%m%d')}.csv"
 
         bot.send_document(
             call.message.chat.id, file_bytes,
-            caption=f"📄 {'All' if include_expired else 'Active'} subscriptions export — {now.strftime('%Y-%m-%d')}",
+            caption=f"📄 {'All' if include_expired else 'Active'} subscriptions export — {today_mmt.strftime('%Y-%m-%d')}",
         )

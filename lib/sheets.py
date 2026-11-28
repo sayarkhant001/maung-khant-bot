@@ -12,7 +12,7 @@ import os
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
@@ -256,7 +256,67 @@ def _update_row_fields(ws: gspread.Worksheet, row_idx: int, headers: List[str], 
 
 
 def _now() -> str:
-    return datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    return _corrected_utcnow().strftime("%Y-%m-%d %H:%M:%S")
+
+
+MMT_OFFSET = timedelta(hours=6, minutes=30)
+
+
+def now_mmt() -> datetime:
+    """Return current Myanmar Time (UTC+06:30) as a naive datetime."""
+    return _corrected_utcnow() + MMT_OFFSET
+
+
+def _now_mmt_str() -> str:
+    return now_mmt().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def parse_sheet_datetime(val: Any) -> Optional[datetime]:
+    """
+    Parse Google Sheets date/datetime strings across ISO and US M/D/YYYY formats
+    (e.g. '2026-12-04 04:00:03', '2026-11-28', '8/28/2026', '11/8/2026').
+    """
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=None) if val.tzinfo else val
+    if isinstance(val, date):
+        return datetime(val.year, val.month, val.day)
+    s = str(val or "").strip()
+    if not s:
+        return None
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S.%f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%d",
+        "%m/%d/%Y %H:%M:%S",
+        "%m/%d/%Y %H:%M",
+        "%m/%d/%Y",
+        "%d/%m/%Y %H:%M:%S",
+        "%d/%m/%Y",
+    ):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def parse_sheet_date(val: Any) -> Optional[date]:
+    """Return calendar date from any Sheet date string, or None."""
+    dt = parse_sheet_datetime(val)
+    return dt.date() if dt else None
+
+
+def days_remaining_mmt(expiry_val: Any, today_mmt: Optional[date] = None) -> Optional[int]:
+    """
+    Count exact calendar days from today (MMT) until expiry_val.
+    Avoids timedelta .days truncation bugs around midnight or cron run time.
+    """
+    exp_d = parse_sheet_date(expiry_val)
+    if exp_d is None:
+        return None
+    ref = today_mmt or now_mmt().date()
+    return (exp_d - ref).days
 
 
 def _gen_id(prefix: str = "") -> str:
@@ -541,7 +601,8 @@ def create_subscription(user_id: int, chat_id: int, product_type: str,
     ws = get_sheet("subscriptions")
     headers = SHEET_SCHEMAS["subscriptions"]
     sub_id = "SUB-" + _gen_id()
-    expiry = (datetime.utcnow() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    now = now_mmt()
+    expiry = (now + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
     row = {h: "" for h in headers}
     row.update({
@@ -560,7 +621,7 @@ def create_subscription(user_id: int, chat_id: int, product_type: str,
         "reminder_3day_sent": "FALSE",
         "reminder_1day_sent": "FALSE",
         "reminder_0day_sent": "FALSE",
-        "created_at": _now(),
+        "created_at": now.strftime("%Y-%m-%d %H:%M:%S"),
     })
     ws.append_row([row[h] for h in headers])
 
@@ -573,54 +634,61 @@ def create_subscription(user_id: int, chat_id: int, product_type: str,
 
 def get_user_subscriptions(user_id: int) -> List[Dict]:
     records = _sheet_to_dicts(get_sheet("subscriptions"))
-    return [r for r in records if str(r.get("user_id")) == str(user_id)
-            and r.get("status") == "active"]
+    today = now_mmt().date()
+    res = []
+    for r in records:
+        if str(r.get("user_id")) != str(user_id):
+            continue
+        if str(r.get("status", "")).lower() != "active":
+            continue
+        rem = days_remaining_mmt(r.get("expiry_date"), today_mmt=today)
+        if rem is not None and rem < 0:
+            continue
+        res.append(r)
+    return res
 
 
 def is_renewal_eligible(user_id: int, product_type: str) -> bool:
     """
     Return True if the user qualifies for a renewal discount price.
     Eligible when they have an active subscription OR one that expired
-    within the last 3 days for the given product type.
+    within the last 3 days (MMT calendar date) for the given product type.
     """
     records = _sheet_to_dicts(get_sheet("subscriptions"))
-    cutoff = datetime.utcnow() - timedelta(days=3)
+    cutoff = now_mmt().date() - timedelta(days=3)
     for r in records:
         if str(r.get("user_id")) != str(user_id):
             continue
-        if r.get("product_type", "").upper() != product_type.upper():
+        if str(r.get("product_type", "")).upper() != product_type.upper():
             continue
-        expiry_raw = str(r.get("expiry_date", ""))[:10]
-        if not expiry_raw:
-            continue
-        try:
-            expiry_dt = datetime.strptime(expiry_raw, "%Y-%m-%d")
-            if expiry_dt >= cutoff:   # active or expired ≤ 3 days ago
-                return True
-        except ValueError:
-            pass
+        exp_date = parse_sheet_date(r.get("expiry_date"))
+        if exp_date is not None and exp_date >= cutoff:
+            return True
     return False
 
 
 def get_all_active_subscriptions() -> List[Dict]:
     records = _sheet_to_dicts(get_sheet("subscriptions"))
-    return [r for r in records if r.get("status") == "active"]
+    res = []
+    for idx, r in enumerate(records):
+        if str(r.get("status", "")).lower() == "active":
+            r["_row_idx"] = idx + 2
+            res.append(r)
+    return res
 
 
-def update_subscription(sub_id: str, **kwargs):
+def update_subscription(sub_id: str, row_idx: Optional[int] = None, **kwargs):
     ws = get_sheet("subscriptions")
     headers = SHEET_SCHEMAS["subscriptions"]
-    row_idx = _find_row(ws, "id", sub_id, headers)
+    if not row_idx:
+        row_idx = _find_row(ws, "id", sub_id, headers)
     if not row_idx:
         return
-    for key, value in kwargs.items():
-        if key in headers:
-            col = headers.index(key) + 1
-            ws.update_cell(row_idx, col, value)
+    _update_row_fields(ws, row_idx, headers, kwargs)
 
 
-def expire_subscription(sub_id: str):
-    update_subscription(sub_id, status="expired")
+def expire_subscription(sub_id: str, row_idx: Optional[int] = None):
+    update_subscription(sub_id, row_idx=row_idx, status="expired")
 
 
 # ─── Coupons ──────────────────────────────────────────────────────────────────
@@ -770,9 +838,13 @@ def get_stats() -> Dict:
 
     revenue = sum(int(float(o.get("amount", 0) or 0)) for o in approved)
 
-    # Today's orders
-    today = datetime.utcnow().strftime("%Y-%m-%d")
-    today_orders = [o for o in approved if str(o.get("verified_at", "")).startswith(today)]
+    # Today's orders (MMT calendar day)
+    today_mmt_str = now_mmt().strftime("%Y-%m-%d")
+    today_orders = []
+    for o in approved:
+        vdt = parse_sheet_datetime(o.get("verified_at", ""))
+        if vdt and (vdt + MMT_OFFSET).strftime("%Y-%m-%d") == today_mmt_str:
+            today_orders.append(o)
     today_revenue = sum(int(float(o.get("amount", 0) or 0)) for o in today_orders)
 
     return {
@@ -920,7 +992,7 @@ def register_manual_renewal(sub_id: str, user_id: int, username: str,
     interval = _renewal_interval(plan_days)
     ws = get_sheet("manual_renewals")
     headers = SHEET_SCHEMAS["manual_renewals"]
-    now = datetime.utcnow()
+    now = now_mmt()
     next_remind = (now + timedelta(days=interval)).strftime("%Y-%m-%d %H:%M:%S")
 
     # Remove old entry if exists
@@ -944,62 +1016,74 @@ def register_manual_renewal(sub_id: str, user_id: int, username: str,
 
 
 def get_manual_renewals_due() -> List[Dict]:
-    """Return renewals where next_remind_at <= now AND subscription still active."""
+    """Return renewals where MMT calendar date >= next_remind_at date AND still active."""
     records = _sheet_to_dicts(get_sheet("manual_renewals"))
-    now = datetime.utcnow()
+    today = now_mmt().date()
     due = []
-    for r in records:
+    for idx, r in enumerate(records):
         if str(r.get("is_active", "")).upper() != "TRUE":
             continue
-        next_str = r.get("next_remind_at", "")
-        if not next_str:
-            continue
-        try:
-            next_dt = datetime.strptime(str(next_str), "%Y-%m-%d %H:%M:%S")
-            if now >= next_dt:
-                due.append(r)
-        except Exception:
-            pass
+        next_d = parse_sheet_date(r.get("next_remind_at", ""))
+        if next_d is not None and today >= next_d:
+            r["_row_idx"] = idx + 2
+            due.append(r)
     return due
 
 
-def mark_manual_renewal_reminded(sub_id: str, plan_days: int = 0):
+def mark_manual_renewal_reminded(sub_id: str, plan_days: int = 0, row_idx: Optional[int] = None):
     """After admin is notified, push next_remind_at forward.
     Uses 41 days for long plans (>=90d), 42 days for shorter plans."""
-    interval = _renewal_interval(plan_days)
     ws = get_sheet("manual_renewals")
     headers = SHEET_SCHEMAS["manual_renewals"]
-    row_idx = _find_row(ws, "sub_id", sub_id, headers)
+    if not row_idx:
+        row_idx = _find_row(ws, "sub_id", sub_id, headers)
     if not row_idx:
         return
-    now = datetime.utcnow()
+    if plan_days <= 0:
+        try:
+            row_vals = ws.row_values(row_idx)
+            pt_idx = headers.index("product_type")
+            pn_idx = headers.index("plan_name")
+            pt = row_vals[pt_idx] if pt_idx < len(row_vals) else ""
+            pn = row_vals[pn_idx] if pn_idx < len(row_vals) else ""
+            if pt and pn:
+                plan_days = get_plan_days(pt, pn, default=0)
+        except Exception:
+            pass
+    interval = _renewal_interval(plan_days)
+    now = now_mmt()
     next_remind = (now + timedelta(days=interval)).strftime("%Y-%m-%d %H:%M:%S")
-    last_col = headers.index("last_reminded_at") + 1
-    next_col = headers.index("next_remind_at") + 1
-    ws.update_cell(row_idx, last_col, now.strftime("%Y-%m-%d %H:%M:%S"))
-    ws.update_cell(row_idx, next_col, next_remind)
+    _update_row_fields(ws, row_idx, headers, {
+        "last_reminded_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "next_remind_at": next_remind,
+    })
 
 
-def deactivate_manual_renewal(sub_id: str):
+def deactivate_manual_renewal(sub_id: str, row_idx: Optional[int] = None):
     """Stop reminders for a subscription (e.g., expired or cancelled)."""
     ws = get_sheet("manual_renewals")
     headers = SHEET_SCHEMAS["manual_renewals"]
-    row_idx = _find_row(ws, "sub_id", sub_id, headers)
+    if not row_idx:
+        row_idx = _find_row(ws, "sub_id", sub_id, headers)
     if row_idx:
-        col = headers.index("is_active") + 1
-        ws.update_cell(row_idx, col, "FALSE")
+        _update_row_fields(ws, row_idx, headers, {"is_active": "FALSE"})
 
 
 def update_manual_renewal_expiry(sub_id: str, new_expiry: str):
-    """Update expiry date after admin has renewed the provider account."""
+    """Update expiry date after admin has renewed the provider account and reset expiry reminders."""
     ws = get_sheet("manual_renewals")
     headers = SHEET_SCHEMAS["manual_renewals"]
     row_idx = _find_row(ws, "sub_id", sub_id, headers)
     if row_idx:
-        col = headers.index("expiry_date") + 1
-        ws.update_cell(row_idx, col, new_expiry)
-    # Also update subscriptions sheet
-    update_subscription(sub_id, expiry_date=new_expiry)
+        _update_row_fields(ws, row_idx, headers, {"expiry_date": new_expiry, "is_active": "TRUE"})
+    update_subscription(
+        sub_id,
+        expiry_date=new_expiry,
+        status="active",
+        reminder_3day_sent="FALSE",
+        reminder_1day_sent="FALSE",
+        reminder_0day_sent="FALSE",
+    )
 
 
 # ─── Bulk Import Helpers ──────────────────────────────────────────────────────

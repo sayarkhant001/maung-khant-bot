@@ -71,6 +71,7 @@ def deliver_product_for_order(bot: telebot.TeleBot, message: types.Message, orde
                 expiry_date=expiry_str,
                 amount=str(order.get("amount", "")),
                 username=order.get("username", ""),
+                issued_at=sheets.now_mmt(),
             )
             bot.send_photo(
                 user_chat_id,
@@ -642,8 +643,7 @@ ID:          `{user_id}`
             )
             return
 
-        from datetime import datetime
-        now = datetime.utcnow()
+        today_mmt = sheets.now_mmt().date()
         text = f"🔁 *Manual သက်တမ်းတိုး စာရင်း* ({len(active)} ခု)\n\n"
         markup = types.InlineKeyboardMarkup(row_width=1)
 
@@ -652,23 +652,22 @@ ID:          `{user_id}`
             username = r.get("username", "N/A")
             product = r.get("product_type", "")
             plan = r.get("plan_name", "")
-            expiry_str = str(r.get("expiry_date", ""))[:10]
-            next_remind = str(r.get("next_remind_at", ""))[:10]
+            exp_d = sheets.parse_sheet_date(r.get("expiry_date", ""))
+            expiry_str = exp_d.strftime("%Y-%m-%d") if exp_d else str(r.get("expiry_date", ""))[:10]
+            nxt_d = sheets.parse_sheet_date(r.get("next_remind_at", ""))
 
-            # Days until expiry
-            try:
-                exp_dt = datetime.strptime(expiry_str, "%Y-%m-%d")
-                days_left = (exp_dt - now).days
+            # Days until expiry (MMT calendar date)
+            if exp_d is not None:
+                days_left = (exp_d - today_mmt).days
                 days_label = f"ကျန် {days_left} ရက်" if days_left >= 0 else "ကုန်ဆုံးပြီး"
-            except Exception:
+            else:
                 days_label = "?"
 
-            # Days until next reminder
-            try:
-                nxt_dt = datetime.strptime(next_remind, "%Y-%m-%d")
-                remind_in = (nxt_dt - now).days
+            # Days until next reminder (MMT calendar date)
+            if nxt_d is not None:
+                remind_in = (nxt_d - today_mmt).days
                 remind_label = f"နောက် {remind_in} ရက်မှ သတိပေး" if remind_in >= 0 else "ယခု သတိပေးချိန်"
-            except Exception:
+            else:
                 remind_label = "?"
 
             text += (

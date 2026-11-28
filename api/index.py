@@ -52,7 +52,7 @@ def cron():
 
 @app.route("/api/debug", methods=["GET"])
 def debug():
-    result = {"version": "2026-11-28-mya-neat"}
+    result = {"version": "2026-11-28-sub-dates"}
 
     # 1. Check raw env vars
     result["env_BOT_TOKEN"]    = "SET" if os.getenv("BOT_TOKEN") else "MISSING"
@@ -167,8 +167,8 @@ def test_update():
 def preview_receipt():
     try:
         from lib.receipt import generate_receipt
+        from lib import sheets
         from flask import Response
-        from datetime import datetime
         png = generate_receipt(
             order_id="SUB-20260803-001",
             product="ZOOM",
@@ -177,7 +177,7 @@ def preview_receipt():
             expiry_date="2026-09-02",
             amount="5,000",
             username="sayarkhant0",
-            issued_at=datetime.utcnow(),
+            issued_at=sheets.now_mmt(),
         )
         return Response(png, mimetype="image/png")
     except Exception as e:

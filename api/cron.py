@@ -8,7 +8,6 @@ Tasks:
   3. Send 41/42-day manual renewal alerts to admin
 """
 import os
-from datetime import datetime
 
 import telebot
 
@@ -24,20 +23,20 @@ bot = telebot.TeleBot(config.BOT_TOKEN, parse_mode=None, threaded=False)
 CRON_SECRET = os.getenv("CRON_SECRET", "")  # optional security header
 
 
-def _parse_dt(val: str) -> datetime:
-    s = str(val or "").strip()
-    if len(s) >= 19:
-        return datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S")
-    return datetime.strptime(s[:10], "%Y-%m-%d")
+def _parse_dt(val: str):
+    """Parse any Google Sheets date/datetime string (ISO or M/D/YYYY)."""
+    return sheets.parse_sheet_datetime(val)
 
 
 def run_cron() -> dict:
     results = {
         "expired_orders": 0,
         "expiry_reminders_sent": 0,
+        "expired_subs_marked": 0,
         "manual_renewal_alerts": 0,
         "errors": [],
     }
+    today_mmt = sheets.now_mmt().date()
 
     # ── 1. Expire old pending orders ──────────────────────────────────────────
     try:
@@ -46,60 +45,90 @@ def run_cron() -> dict:
     except Exception as e:
         results["errors"].append(f"expire_orders: {e}")
 
-    # ── 2. Subscription expiry reminders to users ─────────────────────────────
+    # ── 2. Subscription expiry reminders & status sync (MMT calendar dates) ───
     try:
         subs = sheets.get_all_active_subscriptions()
-        now = datetime.utcnow()
+        try:
+            mr_records = sheets._sheet_to_dicts(sheets.get_sheet("manual_renewals"))
+            active_mr_rows = {
+                str(r.get("sub_id", "")): idx + 2
+                for idx, r in enumerate(mr_records)
+                if str(r.get("is_active", "")).upper() == "TRUE"
+            }
+        except Exception:
+            active_mr_rows = {}
 
         for sub in subs:
             try:
                 expiry_str = sub.get("expiry_date", "")
-                if not expiry_str:
+                exp_date = sheets.parse_sheet_date(expiry_str)
+                if exp_date is None:
                     continue
-                exp = _parse_dt(expiry_str)
-                days_left = (exp - now).days
+                days_left = (exp_date - today_mmt).days
                 chat_id = int(sub.get("chat_id") or sub.get("user_id"))
                 sub_id = sub.get("id", "")
+                row_idx = sub.get("_row_idx")
                 product = sub.get("product_type", "subscription")
+
+                rem3 = str(sub.get("reminder_3day_sent", "")).upper()
+                rem1 = str(sub.get("reminder_1day_sent", "")).upper()
+                rem0 = str(sub.get("reminder_0day_sent", "")).upper()
 
                 sent = False
 
-                if days_left <= 0 and str(sub.get("reminder_0day_sent", "")).upper() != "TRUE":
-                    send_markdown_safe(
-                        bot,
-                        chat_id,
-                        EXPIRY_REMINDER_0.format(product=escape_md(product)),
-                    )
-                    sheets.update_subscription(sub_id, reminder_0day_sent="TRUE")
-                    sheets.expire_subscription(sub_id)
-                    sheets.deactivate_manual_renewal(sub_id)
-                    sent = True
+                if days_left <= 0:
+                    updates = {"status": "expired"}
+                    if days_left >= -1 and rem0 != "TRUE":
+                        try:
+                            send_markdown_safe(
+                                bot,
+                                chat_id,
+                                EXPIRY_REMINDER_0.format(product=escape_md(product)),
+                            )
+                            sent = True
+                        except Exception as send_err:
+                            results["errors"].append(f"send 0d sub {sub_id}: {send_err}")
+                        updates["reminder_0day_sent"] = "TRUE"
+                    sheets.update_subscription(sub_id, row_idx=row_idx, **updates)
+                    if str(sub_id) in active_mr_rows:
+                        sheets.deactivate_manual_renewal(sub_id, row_idx=active_mr_rows[str(sub_id)])
+                    results["expired_subs_marked"] += 1
 
-                elif days_left == 1 and str(sub.get("reminder_1day_sent", "")).upper() != "TRUE":
-                    send_markdown_safe(
-                        bot,
-                        chat_id,
-                        EXPIRY_REMINDER.format(product=escape_md(product), days=days_left),
-                    )
-                    sheets.update_subscription(sub_id, reminder_1day_sent="TRUE")
-                    sent = True
+                elif days_left == 1 and rem1 != "TRUE":
+                    try:
+                        send_markdown_safe(
+                            bot,
+                            chat_id,
+                            EXPIRY_REMINDER.format(product=escape_md(product), days=days_left),
+                        )
+                        sent = True
+                    except Exception as send_err:
+                        results["errors"].append(f"send 1d sub {sub_id}: {send_err}")
+                    sheets.update_subscription(sub_id, row_idx=row_idx, reminder_1day_sent="TRUE")
 
-                elif days_left == 3 and str(sub.get("reminder_3day_sent", "")).upper() != "TRUE":
-                    send_markdown_safe(
-                        bot,
-                        chat_id,
-                        EXPIRY_REMINDER.format(product=escape_md(product), days=days_left),
-                    )
-                    sheets.update_subscription(sub_id, reminder_3day_sent="TRUE")
-                    sent = True
+                elif days_left in (2, 3) and rem3 != "TRUE":
+                    try:
+                        send_markdown_safe(
+                            bot,
+                            chat_id,
+                            EXPIRY_REMINDER.format(product=escape_md(product), days=days_left),
+                        )
+                        sent = True
+                    except Exception as send_err:
+                        results["errors"].append(f"send 3d sub {sub_id}: {send_err}")
+                    sheets.update_subscription(sub_id, row_idx=row_idx, reminder_3day_sent="TRUE")
 
-                elif days_left == 5 and str(sub.get("reminder_3day_sent", "")).upper() != "TRUE":
-                    send_markdown_safe(
-                        bot,
-                        chat_id,
-                        EXPIRY_REMINDER.format(product=escape_md(product), days=days_left),
-                    )
-                    sent = True
+                elif days_left == 5 and rem3 not in ("TRUE", "5D"):
+                    try:
+                        send_markdown_safe(
+                            bot,
+                            chat_id,
+                            EXPIRY_REMINDER.format(product=escape_md(product), days=5),
+                        )
+                        sent = True
+                    except Exception as send_err:
+                        results["errors"].append(f"send 5d sub {sub_id}: {send_err}")
+                    sheets.update_subscription(sub_id, row_idx=row_idx, reminder_3day_sent="5D")
 
                 if sent:
                     results["expiry_reminders_sent"] += 1
@@ -110,23 +139,25 @@ def run_cron() -> dict:
     except Exception as e:
         results["errors"].append(f"expiry_reminders: {e}")
 
-    # ── 3. 42-day manual renewal alerts to ADMIN ──────────────────────────────
+    # ── 3. 41/42-day manual renewal alerts to ADMIN ───────────────────────────
     try:
         due = sheets.get_manual_renewals_due()
 
         for r in due:
             sub_id = r.get("sub_id", "")
+            mr_row_idx = r.get("_row_idx")
             user_id = r.get("user_id", "")
             username = r.get("username", "N/A")
             product = r.get("product_type", "")
             plan = r.get("plan_name", "")
-            expiry_str = str(r.get("expiry_date", ""))[:10]
+            exp_d = sheets.parse_sheet_date(r.get("expiry_date", ""))
+            expiry_str = exp_d.strftime("%Y-%m-%d") if exp_d else str(r.get("expiry_date", ""))[:10]
+            days_left = (exp_d - today_mmt).days if exp_d is not None else "?"
 
-            try:
-                exp_dt = datetime.strptime(expiry_str, "%Y-%m-%d")
-                days_left = (exp_dt - datetime.utcnow()).days
-            except Exception:
-                days_left = "?"
+            # Deactivate stale manual renewals whose subscription already expired
+            if isinstance(days_left, int) and days_left < 0:
+                sheets.deactivate_manual_renewal(sub_id, row_idx=mr_row_idx)
+                continue
 
             markup = telebot.types.InlineKeyboardMarkup()
             markup.add(
@@ -157,19 +188,8 @@ def run_cron() -> dict:
                 reply_markup=markup,
             )
 
-            plan_days = 0
-            try:
-                plan_name = r.get("plan_name", "")
-                product = str(r.get("product_type", "")).lower()
-                plan_sheet = "zoom_plans" if "zoom" in product else "canva_plans"
-                plans = sheets._sheet_to_dicts(sheets.get_sheet(plan_sheet))
-                match = next((p for p in plans if p.get("name") == plan_name), None)
-                if match:
-                    plan_days = int(float(match.get("days", 0) or 0))
-            except Exception:
-                plan_days = 0
-
-            sheets.mark_manual_renewal_reminded(sub_id, plan_days=plan_days)
+            plan_days = sheets.get_plan_days(product, plan, default=0)
+            sheets.mark_manual_renewal_reminded(sub_id, plan_days=plan_days, row_idx=mr_row_idx)
             results["manual_renewal_alerts"] += 1
 
     except Exception as e:

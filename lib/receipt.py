@@ -9,7 +9,7 @@ import io
 import os
 import random
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -122,7 +122,7 @@ def generate_receipt(
     # Download fonts on first call
     _download_fonts()
 
-    now    = issued_at or datetime.utcnow()
+    now    = issued_at or (datetime.utcnow() + timedelta(hours=6, minutes=30))
     date_s = now.strftime("%d %b %Y").upper()
     time_s = now.strftime("%I:%M %p")
 

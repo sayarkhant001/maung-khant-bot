@@ -128,7 +128,7 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
             row_idx=row_idx,
         )
 
-        expiry = (datetime.utcnow() + timedelta(days=int(s["days"]))).strftime("%Y-%m-%d")
+        expiry = (sheets.now_mmt() + timedelta(days=int(s["days"]))).strftime("%Y-%m-%d")
         markup = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
         markup.add("✅ အတည်ပြုမည် (သာမန်)")
         markup.add("🔁 အတည်ပြု + 42 ရက် Renewal မှတ်မည်")
@@ -198,7 +198,7 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
             try:
                 import io as _io
                 from lib.receipt import generate_receipt
-                start_str = sub.get("created_at", datetime.utcnow().strftime("%Y-%m-%d"))
+                start_str = sub.get("created_at", sheets.now_mmt().strftime("%Y-%m-%d"))
                 if hasattr(start_str, "strftime"):
                     start_str = start_str.strftime("%Y-%m-%d")
                 start_str = str(start_str)[:10]
@@ -209,6 +209,7 @@ def handle_manual_order_step(bot: telebot.TeleBot, message: types.Message, state
                     start_date=start_str,
                     expiry_date=expiry,
                     username=s.get("username", ""),
+                    issued_at=sheets.now_mmt(),
                 )
                 bot.send_photo(
                     int(s["chat_id"]),
